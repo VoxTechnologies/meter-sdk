@@ -50,8 +50,9 @@ trusted Meter control plane, not provider frontend code.
 ### Webhook verification
 
 `verifyMeterWebhookSignature` verifies the `x-meter-signature` HMAC against the
-raw request body and enforces a timestamp tolerance. It accepts strings or
-UTF-8 byte arrays and supports multiple `v1` signatures for key rotation.
+raw request bytes and enforces a timestamp tolerance. It accepts a byte array
+or a string encoded as UTF-8 and supports multiple `v1` signatures for key
+rotation. Consumers must deduplicate event IDs before applying side effects.
 
 ### Errors
 

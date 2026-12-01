@@ -216,8 +216,12 @@ customers
   .command("grant <localId> <credits>")
   .description("Grant (or claw back, if negative) credits to a customer")
   .option("--reason <text>", "note attached to the adjustment")
+  .option("--idempotency-key <key>", "reuse this key when retrying the same adjustment")
   .action(async (localId, credits, opts) => {
-    await runCustomersGrant(contextFromProgram(), localId, Number(credits), { reason: opts.reason });
+    await runCustomersGrant(contextFromProgram(), localId, Number(credits), {
+      reason: opts.reason,
+      idempotencyKey: opts.idempotencyKey,
+    });
   });
 
 customers
@@ -314,14 +318,25 @@ program
   .description("Stream provider webhooks to your terminal or a local URL")
   .option("--forward-to <url>", "POST received events to this local URL")
   .option("--events <list>", "comma-separated event filter", "*")
-  .action(async (options: { forwardTo?: string; events: string }) => {
+  .option("--endpoint-id <id>", "resume an existing poll endpoint with METER_WEBHOOK_SECRET")
+  .action(async (options: { forwardTo?: string; events: string; endpointId?: string }) => {
+    const secret = process.env.METER_WEBHOOK_SECRET;
+    if (options.endpointId && (!secret || !options.forwardTo)) {
+      throw new CliError("Resuming requires --forward-to and METER_WEBHOOK_SECRET");
+    }
     const controller = new AbortController();
-    process.once("SIGINT", () => controller.abort());
-    await runListen(contextFromProgram(), {
-      forwardTo: options.forwardTo,
-      events: options.events.split(",").map((event) => event.trim()),
-      signal: controller.signal,
-    });
+    const stop = () => controller.abort();
+    process.once("SIGINT", stop);
+    try {
+      await runListen(contextFromProgram(), {
+        forwardTo: options.forwardTo,
+        resume: options.endpointId && secret ? { endpointId: options.endpointId, signingSecret: secret } : undefined,
+        events: options.events.split(",").map((event) => event.trim()),
+        signal: controller.signal,
+      });
+    } finally {
+      process.off("SIGINT", stop);
+    }
   });
 
 program
@@ -337,6 +352,7 @@ program
       args: opts.args,
       customer: opts.customer,
       url: opts.url,
+      directToken: opts.url ? process.env.METER_MCP_TOKEN : undefined,
       grantCredits: opts.grant,
     });
   });
@@ -393,7 +409,7 @@ export function handleError(error: unknown): void {
     return;
   }
   if (error instanceof MeterPublicApiError) {
-    console.error(`API error ${error.status} on ${error.path}: ${JSON.stringify(error.body)}`);
+    console.error(`Meter API returned HTTP ${error.status}`);
     process.exitCode = 1;
     return;
   }

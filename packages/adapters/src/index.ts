@@ -73,6 +73,13 @@ function requestOrigin(request: Request): string {
   return new URL(request.url).origin;
 }
 
+function sessionRedirect(url: string): Response {
+  const redirect = Response.redirect(url, 303);
+  const headers = new Headers(redirect.headers);
+  headers.set("cache-control", "no-store");
+  return new Response(null, { status: redirect.status, headers });
+}
+
 export function createBuyerPortalHandler(input: {
   meter: MeterPublicApiClient;
   authenticate: (request: Request) => Promise<MeterAuthenticatedUser | null>;
@@ -95,7 +102,7 @@ export function createBuyerPortalHandler(input: {
             ? input.origin(request)
             : input.origin ?? requestOrigin(request),
       });
-      return Response.json(session);
+      return Response.json(session, { headers: { "cache-control": "no-store" } });
     } catch (error) {
       await input.onError?.(error, { operation: "buyer_portal_session", request });
       return Response.json({ error: "meter_portal_session_failed" }, { status: 502 });
@@ -132,7 +139,7 @@ export function createOperatorConsoleHandler(input: {
             ? input.origin(request)
             : input.origin ?? requestOrigin(request),
       });
-      return Response.json(session);
+      return Response.json(session, { headers: { "cache-control": "no-store" } });
     } catch (error) {
       await input.onError?.(error, { operation: "operator_console_session", request });
       return Response.json({ error: "meter_operator_session_failed" }, { status: 502 });
@@ -151,7 +158,7 @@ export function createBuyerPortalRedirectHandler(
     if (!body.session?.url) {
       return Response.json({ error: "meter_portal_url_missing" }, { status: 502 });
     }
-    return Response.redirect(body.session.url, 303);
+    return sessionRedirect(body.session.url);
   };
 }
 
@@ -166,7 +173,7 @@ export function createOperatorConsoleRedirectHandler(
     if (!body.consoleUrl) {
       return Response.json({ error: "meter_console_url_missing" }, { status: 502 });
     }
-    return Response.redirect(body.consoleUrl, 303);
+    return sessionRedirect(body.consoleUrl);
   };
 }
 

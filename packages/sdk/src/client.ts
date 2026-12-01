@@ -425,6 +425,29 @@ const COMMIT_MAX_ATTEMPTS = 3;
 const COMMIT_RETRY_BASE_DELAY_MS = 100;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+
+async function readResponseText(response: Response): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > MAX_RESPONSE_BYTES) {
+        void reader.cancel().catch(() => undefined);
+        throw new Error("Meter response exceeds the size limit");
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 type RequestOptions = {
   method?: string;
@@ -443,6 +466,9 @@ function normalizeBaseUrl(value: string): string {
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new TypeError("Meter baseUrl must use HTTP or HTTPS");
   }
+  if (url.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+    throw new TypeError("Meter baseUrl must use HTTPS outside loopback");
+  }
   if (url.username || url.password || url.search || url.hash) {
     throw new TypeError("Meter baseUrl cannot include credentials, query parameters, or a fragment");
   }
@@ -455,6 +481,11 @@ function normalizeTimeout(value: number | undefined): number {
     throw new TypeError("Meter timeoutMs must be a positive number");
   }
   return timeout;
+}
+
+function encodePathSegment(value: string): string {
+  if (value === "." || value === "..") throw new TypeError("Meter ID must not be a dot segment");
+  return encodeURIComponent(value);
 }
 
 export class MeterPublicApiClient {
@@ -557,7 +588,7 @@ export class MeterPublicApiClient {
 
   async disableWebhookEndpoint(endpointId: string): Promise<void> {
     await this.request(
-      `${this.servicePath("/webhook-endpoints")}/${encodeURIComponent(endpointId)}`,
+      `${this.servicePath("/webhook-endpoints")}/${encodePathSegment(endpointId)}`,
       { method: "DELETE" }
     );
   }
@@ -568,7 +599,7 @@ export class MeterPublicApiClient {
   ): Promise<{ deliveries: MeterPolledWebhookDelivery[] }> {
     return this.request(
       this.servicePath(
-        `/webhook-endpoints/${encodeURIComponent(endpointId)}/deliveries/pending`
+        `/webhook-endpoints/${encodePathSegment(endpointId)}/deliveries/pending`
       ),
       { query: { wait: options.wait, limit: options.limit } }
     );
@@ -579,7 +610,7 @@ export class MeterPublicApiClient {
     ids: string[]
   ): Promise<{ acknowledged: number }> {
     return this.request(
-      this.servicePath(`/webhook-endpoints/${encodeURIComponent(endpointId)}/deliveries/ack`),
+      this.servicePath(`/webhook-endpoints/${encodePathSegment(endpointId)}/deliveries/ack`),
       { method: "POST", body: { ids } }
     );
   }
@@ -606,7 +637,7 @@ export class MeterPublicApiClient {
     service: MeterService;
     apiKeys: MeterServiceApiKey[];
   }> {
-    return this.request(`${this.servicePath("/api-keys")}/${encodeURIComponent(keyId)}`, {
+    return this.request(`${this.servicePath("/api-keys")}/${encodePathSegment(keyId)}`, {
       method: "DELETE",
     });
   }
@@ -795,7 +826,10 @@ export class MeterPublicApiClient {
     options: { aiUsage?: MeterAiUsageInput | ((result: T) => MeterAiUsageInput | Promise<MeterAiUsageInput>) } = {}
   ): Promise<T> {
     const usage = { ...input, requestId: input.requestId ?? crypto.randomUUID() };
-    await this.authorize(usage);
+    const authorization = await this.authorize(usage);
+    if (authorization?.authorized !== true) {
+      throw new Error("Meter did not authorize the protected operation");
+    }
     let result: T;
     try {
       result = await run();
@@ -803,11 +837,16 @@ export class MeterPublicApiClient {
       await this.release({
         customerLocalId: usage.customerLocalId,
         requestId: usage.requestId,
-        reason: err instanceof Error ? err.message : "protected work failed",
+        reason: "protected work failed",
       }).catch(() => undefined);
       throw err;
     }
-    const aiUsage = typeof options.aiUsage === "function" ? await options.aiUsage(result) : options.aiUsage;
+    let aiUsage: MeterAiUsageInput | undefined;
+    try {
+      aiUsage = typeof options.aiUsage === "function" ? await options.aiUsage(result) : options.aiUsage;
+    } catch (error) {
+      throw new MeterCommitFailedError(result, usage.requestId, error);
+    }
     // Commit is idempotent server-side (keyed on requestId, duplicate commits are
     // flagged, not double-charged), so transient network/5xx failures are safe to
     // retry. Without retries the caller would lose the successful result while the
@@ -848,11 +887,11 @@ export class MeterPublicApiClient {
   }
 
   private servicePath(suffix: string): string {
-    return `/api/v1/services/${encodeURIComponent(this.serviceId)}${suffix}`;
+    return `/api/v1/services/${encodePathSegment(this.serviceId)}${suffix}`;
   }
 
   private customerPath(customerLocalId: string, suffix: string): string {
-    return `${this.servicePath("/customers")}/${encodeURIComponent(customerLocalId)}${suffix}`;
+    return `${this.servicePath("/customers")}/${encodePathSegment(customerLocalId)}${suffix}`;
   }
 
   private withServiceId<T extends Record<string, unknown>>(input: T): T & { serviceId: string } {
@@ -885,13 +924,14 @@ export class MeterPublicApiClient {
     try {
       res = await this.fetchImpl(url.toString(), {
         method: options.method ?? "GET",
+        redirect: "manual",
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
         signal: controller.signal,
       });
       // Keep the timeout armed through the body read: a server that returns headers
       // promptly but streams the body slowly would otherwise hang indefinitely.
-      text = await res.text();
+      text = await readResponseText(res);
     } catch (error) {
       if (controller.signal.aborted) {
         throw new MeterTimeoutError(path, this.timeoutMs, error);
@@ -970,6 +1010,7 @@ export class MeterOnboardingClient {
     try {
       response = await this.fetchImpl(`${this.baseUrl}${path}`, {
         method: "POST",
+        redirect: "manual",
         headers: {
           accept: "application/json",
           authorization: `Bearer ${this.onboardingApiKey}`,
@@ -979,7 +1020,7 @@ export class MeterOnboardingClient {
         signal: controller.signal,
       });
       // Keep the timeout armed through the body read (see MeterPublicApiClient.request).
-      text = await response.text();
+      text = await readResponseText(response);
     } catch (error) {
       if (controller.signal.aborted) throw new MeterTimeoutError(path, this.timeoutMs, error);
       throw new MeterNetworkError(path, error);

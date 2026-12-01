@@ -30,6 +30,7 @@ BACKEND_BASE_URL   the existing service's origin
 MCP_PATH           the MCP route on that origin (default /api/mcp)
 BUYER_HEADER       header carrying the buyer token (default x-meter-buyer-token)
 SERVICE_NAME       display name on the consent screen
+PUBLIC_MCP_URL     canonical HTTPS resource URL ending in /mcp (required in production)
 ```
 
 `test/oauth-proxy.test.ts` asserts the target never leaks into the copied source,
@@ -46,19 +47,11 @@ identically under `tsx`, under the tsup-bundled `dist/cli.js`, and from an
 installed `node_modules/@meter-mcp/cli`. Do not replace it with a path relative
 to `import.meta.url`.
 
-## What the gate does and does not cover
+## Verification
 
 `npm run typecheck:templates` compiles the Node and `cloudflare/` trees through
 `packages/cli/templates/tsconfig.json`.
 
-`cloudflare-oauth/` is deliberately outside that tsconfig. It needs
-`@cloudflare/workers-oauth-provider`, `@cloudflare/workers-types`, and vitest,
-none of which this repository installs, and it uses bundler-style extensionless
-imports that the repo's NodeNext resolution would reject.
-
-The practical consequence: **nothing in `cloudflare-oauth/src/` is compiled or
-executed by `npm run verify`.** Its `proxy.test.ts` does not run here either. The
-only coverage is the scaffolding assertions in `packages/cli/test/oauth-proxy.test.ts`,
-which check that files are emitted and tokens expanded, not that the code is
-sound. After editing those files, typecheck them from a generated project against
-its own `tsconfig.json`.
+`npm run typecheck` also compiles `cloudflare-oauth/` through its bundler
+tsconfig. `npm test` runs the OAuth template tests with Node's test runner and verifies
+template rendering through the CLI tests.

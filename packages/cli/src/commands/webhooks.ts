@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import type { MeterPolledWebhookDelivery } from "@meter-mcp/sdk";
+import { CliError, secureEndpoint } from "../config.js";
 import type { CliContext, CliIo } from "../context.js";
 import { emit, formatTs, renderTable } from "../output.js";
 
@@ -68,6 +69,7 @@ export async function runListen(
   ctx: CliContext,
   opts: {
     forwardTo?: string;
+    resume?: { endpointId: string; signingSecret: string };
     events?: string[];
     fetchImpl?: typeof fetch;
     signal?: AbortSignal;
@@ -77,11 +79,15 @@ export async function runListen(
 ): Promise<void> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const sleep = opts.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
-  const created = await ctx.client.createWebhookEndpoint({
-    mode: "poll",
-    events: opts.events ?? ["*"],
-  });
-  ctx.io.out(`Signing secret (put it in your local .env to verify): ${created.signingSecret}`);
+  const forwardUrl = opts.forwardTo ? secureEndpoint(opts.forwardTo).href : undefined;
+  let endpoint = opts.resume;
+  if (!endpoint) {
+    const created = await ctx.client.createWebhookEndpoint({ mode: "poll", events: opts.events ?? ["*"] });
+    endpoint = { endpointId: created.endpoint.id, signingSecret: created.signingSecret };
+  }
+  const { endpointId, signingSecret } = endpoint;
+  ctx.io.out(`Polling endpoint ${endpointId}`);
+  if (!opts.resume) ctx.io.out(`Signing secret (save it to verify and resume delivery): ${signingSecret}`);
   ctx.io.out(
     opts.forwardTo ? `Forwarding events to ${opts.forwardTo} ...` : "Observing events (no --forward-to) ..."
   );
@@ -90,26 +96,31 @@ export async function runListen(
       if (opts.signal?.aborted) break;
       let deliveries: MeterPolledWebhookDelivery[];
       try {
-        ({ deliveries } = await ctx.client.pollWebhookDeliveries(created.endpoint.id, { wait: 25 }));
+        ({ deliveries } = await ctx.client.pollWebhookDeliveries(endpointId, { wait: 25 }));
       } catch (error) {
         if (opts.signal?.aborted) break;
         ctx.io.err(`poll failed, retrying in 5s: ${error instanceof Error ? error.message : String(error)}`);
         await sleep(5000);
         continue;
       }
-      if (deliveries.length === 0) continue;
-      // Ack on receipt: redelivery from here on is this session's local retry loop.
-      await ctx.client.ackWebhookDeliveries(created.endpoint.id, deliveries.map((d) => d.id));
       for (const delivery of deliveries) {
-        if (!opts.forwardTo) {
+        if (opts.signal?.aborted) throw new CliError("Stopped with pending webhook deliveries");
+        if (!forwardUrl) {
           ctx.io.out(`${formatTs(delivery.createdAt)}  ${delivery.eventType}  ${JSON.stringify(delivery.payload)}`);
-          continue;
+        } else if (!(await forwardDelivery(fetchImpl, forwardUrl, signingSecret, delivery, sleep, ctx.io, opts.signal))) {
+          throw new CliError(`Forwarding failed for delivery ${delivery.id}`);
         }
-        await forwardDelivery(fetchImpl, opts.forwardTo, created.signingSecret, delivery, sleep, ctx.io);
+        await ctx.client.ackWebhookDeliveries(endpointId, [delivery.id]);
       }
     }
-  } finally {
-    await ctx.client.disableWebhookEndpoint(created.endpoint.id).catch(() => undefined);
+  } catch (error) {
+    ctx.io.err(`Endpoint ${endpointId} is still active. Resume with meter listen --endpoint-id ${endpointId}.`);
+    throw error;
+  }
+  if (forwardUrl) {
+    ctx.io.out(`Endpoint ${endpointId} remains active. Resume or disable it when no pending deliveries are needed.`);
+  } else if (!opts.resume) {
+    await ctx.client.disableWebhookEndpoint(endpointId);
   }
 }
 
@@ -119,16 +130,20 @@ async function forwardDelivery(
   secret: string,
   delivery: MeterPolledWebhookDelivery,
   sleep: (ms: number) => Promise<void>,
-  io: CliIo
-): Promise<void> {
+  io: CliIo,
+  stopSignal?: AbortSignal
+): Promise<boolean> {
   const body = JSON.stringify(delivery.payload);
   for (let attempt = 1; attempt <= 3; attempt++) {
+    if (stopSignal?.aborted) return false;
     const timestamp = Math.floor(Date.now() / 1000);
     const signature = createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex");
     const suffix = attempt < 3 ? " (retrying)" : " (gave up)";
     try {
       const response = await fetchImpl(url, {
         method: "POST",
+        redirect: "manual",
+        signal: AbortSignal.timeout(10_000),
         headers: {
           "content-type": "application/json",
           "x-meter-signature": `t=${timestamp},v1=${signature}`,
@@ -137,10 +152,12 @@ async function forwardDelivery(
         },
         body,
       });
+      void response.body?.cancel().catch(() => undefined);
       io.out(
         `${formatTs(delivery.createdAt)}  ${delivery.eventType.padEnd(22)} -> ${response.status}${response.ok ? "" : suffix}`
       );
-      if (response.ok) return;
+      if (response.ok) return true;
+      if (response.status >= 300 && response.status < 400) return false;
     } catch (error) {
       io.out(
         `${formatTs(delivery.createdAt)}  ${delivery.eventType.padEnd(22)} -> error: ${error instanceof Error ? error.message : String(error)}${suffix}`
@@ -148,4 +165,5 @@ async function forwardDelivery(
     }
     if (attempt < 3) await sleep(2000);
   }
+  return false;
 }

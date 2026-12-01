@@ -63,12 +63,39 @@ export function resolveConnection(
   const profile = config.profiles[profileName];
   const baseUrl = overrides.baseUrl ?? env.METER_BASE_URL ?? profile?.baseUrl;
   const serviceId = overrides.serviceId ?? env.METER_SERVICE_ID ?? profile?.serviceId;
-  const apiKey = overrides.apiKey ?? env.METER_API_KEY ?? profile?.apiKey;
+  const sameTarget = !!profile && !!baseUrl && !!serviceId && matchesTarget(profile, { baseUrl, serviceId });
+  const apiKey = overrides.apiKey ?? env.METER_API_KEY ?? (sameTarget ? profile.apiKey : undefined);
   if (!baseUrl || !serviceId || !apiKey) {
     throw new CliError(
       'not logged in: run "meter login" or set METER_BASE_URL / METER_SERVICE_ID / METER_API_KEY',
       2
     );
   }
-  return { baseUrl, serviceId, apiKey, testCustomerApiKey: profile?.testCustomerApiKey, profileName };
+  const testCustomerApiKey = sameTarget && profile.apiKey === apiKey ? profile.testCustomerApiKey : undefined;
+  return { baseUrl, serviceId, apiKey, testCustomerApiKey, profileName };
+}
+
+function matchesTarget(left: Pick<MeterProfile, "baseUrl" | "serviceId">, right: typeof left): boolean {
+  return left.serviceId === right.serviceId &&
+    left.baseUrl.replace(/\/+$/, "") === right.baseUrl.replace(/\/+$/, "");
+}
+
+export function matchesConnection(profile: MeterProfile, connection: MeterProfile): boolean {
+  return matchesTarget(profile, connection) && profile.apiKey === connection.apiKey;
+}
+
+export function secureEndpoint(value: string): URL {
+  const message = "URL must use HTTPS or loopback HTTP, without credentials or a fragment";
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new CliError(message);
+  }
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) ||
+      url.username || url.password || url.hash) {
+    throw new CliError(message);
+  }
+  return url;
 }

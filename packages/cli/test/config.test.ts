@@ -45,3 +45,17 @@ test("resolveConnection throws CliError exit 2 when incomplete", () => {
     (error: unknown) => error instanceof CliError && error.exitCode === 2
   );
 });
+
+test("saved credentials stay with their original connection", () => {
+  const config = {
+    profiles: { default: { ...profile, testCustomerApiKey: "buyer" } },
+    activeProfile: "default",
+  };
+  assert.equal(resolveConnection({}, {}, config).testCustomerApiKey, "buyer");
+  assert.throws(() => resolveConnection({ baseUrl: "https://other.example" }, {}, config), CliError);
+  assert.throws(() => resolveConnection({ serviceId: "other" }, {}, config), CliError);
+  assert.equal(
+    resolveConnection({ baseUrl: "https://other.example", apiKey: "other" }, {}, config).testCustomerApiKey,
+    undefined
+  );
+});

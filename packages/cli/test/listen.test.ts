@@ -21,7 +21,7 @@ function meterStub(call: StubCall): unknown {
   return {}; // DELETE endpoint teardown
 }
 
-test("listen polls, acks, forwards with a valid signature, and cleans up", async () => {
+test("listen forwards a signed delivery before acknowledging it", async () => {
   const forwarded: Array<{ body: string; signature: string }> = [];
   const { ctx, calls, lines } = stubContext(meterStub);
   await runListen(ctx, {
@@ -30,6 +30,8 @@ test("listen polls, acks, forwards with a valid signature, and cleans up", async
     sleep: async () => {},
     fetchImpl: async (input, init) => {
       assert.equal(String(input), "http://localhost:8787/hook");
+      assert.equal(calls.some((call) => call.path.endsWith("/deliveries/ack")), false);
+      assert.equal(init?.redirect, "manual");
       forwarded.push({
         body: String(init?.body),
         signature: new Headers(init?.headers).get("x-meter-signature") ?? "",
@@ -48,14 +50,14 @@ test("listen polls, acks, forwards with a valid signature, and cleans up", async
 
   const paths = calls.map((call) => `${call.method} ${call.path}`);
   assert.ok(paths.some((p) => p.endsWith("/deliveries/ack")), "acked");
-  assert.ok(paths.some((p) => p.startsWith("DELETE")), "endpoint disabled on exit");
+  assert.equal(paths.some((p) => p.startsWith("DELETE")), false);
   assert.match(lines.join("\n"), /meter_whsec_test/);
 });
 
-test("listen retries a failing forward 3 times then gives up", async () => {
+test("listen preserves the endpoint and pending delivery after forwarding fails", async () => {
   let attempts = 0;
-  const { ctx } = stubContext(meterStub);
-  await runListen(ctx, {
+  const { ctx, calls, lines } = stubContext(meterStub);
+  await assert.rejects(runListen(ctx, {
     forwardTo: "http://localhost:8787/hook",
     maxPolls: 1,
     sleep: async () => {},
@@ -63,12 +65,26 @@ test("listen retries a failing forward 3 times then gives up", async () => {
       attempts += 1;
       return new Response(null, { status: 500 });
     },
-  });
+  }), /Forwarding failed/);
   assert.equal(attempts, 3);
+  assert.equal(calls.some((call) => call.path.endsWith("/deliveries/ack") || call.method === "DELETE"), false);
+  assert.match(lines.join("\n"), /--endpoint-id wh_poll/);
 });
 
 test("listen without forwardTo observes only", async () => {
   const { ctx, lines } = stubContext(meterStub);
   await runListen(ctx, { maxPolls: 1, sleep: async () => {} });
   assert.match(lines.join("\n"), /usage\.committed/);
+});
+
+test("listen resumes an existing forwarding endpoint without creating a replacement", async () => {
+  const { ctx, calls } = stubContext(meterStub);
+  await runListen(ctx, {
+    forwardTo: "http://127.0.0.1:8787/hook",
+    resume: { endpointId: "wh_poll", signingSecret: "synthetic" },
+    maxPolls: 1,
+    fetchImpl: async () => new Response(null, { status: 204 }),
+  });
+  assert.ok(calls.every((call) => call.path.includes("/wh_poll/")));
+  assert.ok(calls.some((call) => call.path.endsWith("/deliveries/ack")));
 });

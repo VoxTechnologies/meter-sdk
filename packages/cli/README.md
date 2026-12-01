@@ -20,7 +20,10 @@ npm i -g @meter-mcp/cli
 meter init my-server        # scaffold an embedded-metering MCP server + register a service
 cd my-server
 npm run dev
-meter call echo --url http://localhost:8787/mcp --args '{"text":"hi"}'
+# In a separate terminal in the generated project:
+METER_MCP_TOKEN="$(sed -n 's/^METER_MCP_TOKEN=//p' .env)" \
+  meter call echo --url http://127.0.0.1:8787/mcp \
+  --customer "$(sed -n 's/^METER_MCP_CUSTOMER_ID=//p' .env)" --args '{"text":"hi"}'
 meter events tail
 ```
 
@@ -37,7 +40,7 @@ locally and `wrangler secret put` for production:
 meter init my-server --target cloudflare
 cd my-server
 npm run dev                                  # wrangler dev on :8787
-npx wrangler secret put METER_SERVICE_API_KEY && npm run deploy
+# See the generated README for protected routes and secrets.
 ```
 
 ## OAuth proxy (front an existing service)
@@ -57,11 +60,11 @@ meter oauth-proxy my-svc-oauth \
 
 It creates no service and runs no onboarding — it pass-through-proxies the
 JSON-RPC to your endpoint and injects the buyer identity from the OAuth grant
-(re-implementing no tools). The grant stores a short-lived buyer token re-minted
-on every token exchange, so revoking it halts spend within the hour. Your
-backend must expose `POST /api/meter/customers` and
-`POST /api/meter/customers/:id/token` (the generated project's README documents
-the contract).
+(re-implementing no tools). Set its canonical HTTPS MCP URL before deployment.
+The backend must bind the buyer token to its customer ID and enforce the
+reported lifetime when returning it from `POST /api/meter/customers/:id/token`.
+Anonymous provisioning is opt-in and requires a backend that rate-limits and
+deduplicates `POST /api/meter/customers`.
 
 ## Configuration
 
@@ -115,13 +118,13 @@ or set the environment variables.
 | `keys revoke <id>` | Revoke an API key | `meter keys revoke key_123` |
 | `customers list` | List customer accounts | `meter customers list --limit 50` |
 | `customers get <localId>` | Show a customer account | `meter customers get cust-42` |
-| `customers grant <localId> <credits>` | Grant (or claw back, if negative) credits to a customer | `meter customers grant cust-42 100 --reason "support credit"` |
+| `customers grant <localId> <credits>` | Grant or claw back credits. Reuse the same idempotency key if the result is unclear. | `meter customers grant cust-42 100 --idempotency-key support-42` |
 | `customers suspend <localId>` | Suspend a customer account | `meter customers suspend cust-42` |
 | `customers resume <localId>` | Resume a suspended customer account | `meter customers resume cust-42` |
 | `balance <localId>` | Show a customer's balance | `meter balance cust-42` |
 | `ledger <localId>` | Show a customer's ledger | `meter ledger cust-42 --limit 20` |
 | `usage` | Show usage rollups | `meter usage --by tool` |
-| `events tail` | Follow new usage events | `meter events tail --tool summarize` |
+| `events tail` | Follow recent usage. Use the ledger or a durable event stream for complete records. | `meter events tail --tool summarize` |
 | `webhooks list` | List webhook endpoints and recent deliveries | `meter webhooks list` |
 | `webhooks create <url>` | Create a push webhook endpoint (prints the signing secret once) | `meter webhooks create https://acme.dev/webhooks/meter --events usage.recorded` |
 | `webhooks delete <id>` | Disable a webhook endpoint | `meter webhooks delete wh_123` |
@@ -144,7 +147,7 @@ Verify that signature with `verifyMeterWebhookSignature` from
 ```ts
 import { verifyMeterWebhookSignature, MeterWebhookSignatureError } from "@meter-mcp/sdk";
 
-const body = await request.text(); // raw body, before JSON.parse
+const body = new Uint8Array(await request.arrayBuffer()); // raw bytes, before JSON.parse
 try {
   await verifyMeterWebhookSignature({
     payload: body,
@@ -157,4 +160,8 @@ try {
 }
 ```
 
-The endpoint `meter listen` creates is disabled again when the process exits.
+Forwarded deliveries are acknowledged after the receiver accepts them. Save
+the endpoint ID and signing secret to resume delivery with
+`meter listen --endpoint-id <id> --forward-to <url>` and `METER_WEBHOOK_SECRET`.
+Disable the endpoint explicitly once you no longer need its backlog. Receivers
+must deduplicate by event ID because acknowledgment can fail after delivery.

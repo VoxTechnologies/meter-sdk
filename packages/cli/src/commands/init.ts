@@ -1,5 +1,6 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MeterOnboardingClient, MeterPublicApiClient } from "@meter-mcp/sdk";
@@ -69,8 +70,8 @@ export async function runInit(opts: {
     throw new CliError("project name must be lowercase alphanumeric with - or _ (2-63 chars)");
   }
   const targetDir = resolve(opts.dir ?? name);
-  if (existsSync(targetDir) && readdirSync(targetDir).length > 0) {
-    throw new CliError(`target directory ${targetDir} is not empty`);
+  if (existsSync(targetDir) && (!lstatSync(targetDir).isDirectory() || readdirSync(targetDir).length > 0)) {
+    throw new CliError(`target ${targetDir} must be an empty directory`);
   }
 
   // Resolve service credentials: reuse a profile, or create a service via onboarding.
@@ -105,28 +106,22 @@ export async function runInit(opts: {
     );
   }
 
-  // Fund a test buyer so the printed "meter call echo" next-step actually decrements
-  // credits instead of failing payment_required. The buyer API key is a one-time
-  // secret returned only on first creation; cache it on the profile below.
-  let testCustomerApiKey: string | undefined;
-  const publicClient =
-    opts.publicClient ??
-    new MeterPublicApiClient({ baseUrl, serviceId, serviceApiKey: apiKey, timeoutMs: 30_000 });
-  try {
-    const customer = await publicClient.upsertCustomer({
-      customerLocalId: "cli-test",
-      name: "cli-test",
-      initialCredits: 1000,
-    });
-    testCustomerApiKey = customer.apiKey;
-    io.out(`Created test customer "cli-test" with 1000 credits.`);
-  } catch (error) {
-    // A funded test customer is a convenience, not a prerequisite: an unreachable
-    // server here must not abort a scaffold that has otherwise succeeded.
-    const message = error instanceof Error ? error.message : String(error);
-    io.err(
-      `warning: could not create test customer: ${message}; run "meter customers grant cli-test 1000" later`
-    );
+  if ([baseUrl, serviceId, apiKey].some((value) => /[\r\n\0]/.test(value))) {
+    throw new CliError("Service configuration contains an invalid line break or null byte");
+  }
+  const customerId = `meter-dev-${randomUUID()}`;
+  const directToken = randomBytes(32).toString("hex");
+  if (!opts.useProfile) {
+    const publicClient = opts.publicClient ??
+      new MeterPublicApiClient({ baseUrl, serviceId, serviceApiKey: apiKey, timeoutMs: 30_000 });
+    try {
+      await publicClient.upsertCustomer({ customerLocalId: customerId, name: customerId, initialCredits: 1000 });
+      io.out(`Created development customer "${customerId}" with 1000 credits.`);
+    } catch {
+      io.err("Could not create the development customer. Set METER_MCP_CUSTOMER_ID to a funded test customer.");
+    }
+  } else {
+    io.out("Set METER_MCP_CUSTOMER_ID to an existing test customer before starting the server.");
   }
 
   // Scaffold: copy TS files verbatim, expand *.tmpl tokens. Target-specific
@@ -142,54 +137,53 @@ export async function runInit(opts: {
     __METER_BASE_URL__: baseUrl,
     __SERVICE_ID__: serviceId,
     __SERVICE_API_KEY__: apiKey,
+    __MCP_CUSTOMER_ID__: customerId,
+    __MCP_TOKEN__: directToken,
+    __JSON_METER_BASE_URL__: JSON.stringify(baseUrl),
+    __JSON_SERVICE_ID__: JSON.stringify(serviceId),
   };
-  const expand = (template: string) =>
-    Object.entries(tokens).reduce((text, [token, value]) => text.replaceAll(token, value), template);
-  const render = (fromDir: string, from: string, to: string) =>
-    writeFileSync(join(targetDir, to), expand(readFileSync(join(fromDir, from), "utf8")));
+  const render = (fromDir: string, from: string, to: string, secret = false) => {
+    const template = readFileSync(join(fromDir, from), "utf8");
+    const content = template.replace(/__[A-Z_]+__/g, (token) => tokens[token] ?? token);
+    writeFileSync(join(targetDir, to), content, secret ? { mode: 0o600, flag: "wx" } : undefined);
+  };
   render(base, "package.json.tmpl", "package.json");
   render(base, "gitignore.tmpl", ".gitignore");
   render(base, "README.md.tmpl", "README.md");
   render(templates, "env.example.tmpl", ".env.example");
-  if (target === "cloudflare") {
-    // wrangler dev reads the secret from .dev.vars; the non-secret vars live in
-    // wrangler.jsonc, so no .env with `node --env-file` is scaffolded here.
-    render(base, "wrangler.jsonc.tmpl", "wrangler.jsonc");
-    render(base, "dev-vars.tmpl", ".dev.vars");
-  } else {
-    render(templates, "env.tmpl", ".env");
-  }
+  if (target === "cloudflare") render(base, "wrangler.jsonc.tmpl", "wrangler.jsonc");
 
-  // Persist the service credentials as a profile named after the project.
-  config.profiles[name] = {
-    baseUrl,
-    serviceId,
-    apiKey,
-    ...(testCustomerApiKey ? { testCustomerApiKey } : {}),
-  };
-  config.activeProfile = name;
-  saveCliConfig(config, opts.configPath);
-
-  if (opts.install !== false) {
-    const install =
-      opts.execInstall ??
-      ((cwd: string) => {
-        const result = spawnSync("npm", ["install"], { cwd, stdio: "inherit" });
-        if (result.status !== 0) throw new CliError("npm install failed");
-      });
-    install(targetDir);
+  const secretFile = target === "cloudflare" ? ".dev.vars" : ".env";
+  try {
+    if (opts.install !== false) {
+      const install =
+        opts.execInstall ??
+        ((cwd: string) => {
+          const result = spawnSync("npm", ["install", "--ignore-scripts"], { cwd, stdio: "inherit" });
+          if (result.status !== 0) throw new CliError("npm install failed");
+        });
+      install(targetDir);
+    }
+  } finally {
+    // Keep one-time onboarding credentials recoverable if installation fails.
+    config.profiles[name] = { baseUrl, serviceId, apiKey };
+    config.activeProfile = name;
+    saveCliConfig(config, opts.configPath);
+    if (target === "cloudflare") render(base, "dev-vars.tmpl", secretFile, true);
+    else render(templates, "env.tmpl", secretFile, true);
   }
 
   io.out("");
   io.out(`Done. Next steps:`);
   io.out(`  cd ${relative(process.cwd(), targetDir) || "."}`);
   io.out(`  npm run dev`);
-  io.out(`  meter call echo --url http://localhost:8787/mcp --args '{"text":"hi"}'`);
+  io.out(`  Load METER_MCP_TOKEN from ${secretFile}, then run:`);
+  io.out(`  meter call echo --customer ${customerId} --url http://127.0.0.1:8787/mcp --args '{"text":"hi"}'`);
   io.out(`  meter events tail`);
   if (target === "cloudflare") {
     io.out("");
     io.out(`Deploy:`);
     io.out(`  npx wrangler secret put METER_SERVICE_API_KEY   # paste the key from .dev.vars`);
-    io.out(`  npm run deploy`);
+    io.out(`  Set METER_MCP_TOKEN and METER_MCP_CUSTOMER_ID, then configure a protected route before deploying.`);
   }
 }

@@ -21,9 +21,16 @@ publishing even though CI stays green.
    - workflow: `sdk-publish.yml`
    - environment: `npm`
    - allowed action: `npm publish`
-6. Require approval for the GitHub `npm` environment and disallow token-based publishing on npm.
-7. Keep the repository public. The publish workflow's preflight job fails on a
-   private repository, because npm provenance requires public source.
+6. Protect `main` with review and required checks. Enable GitHub tag rulesets for
+   `sdk-v*` to restrict creation to release maintainers and prevent updates and
+   deletions. Keep creation bypasses separate from update and deletion rules.
+7. Limit the GitHub `npm` environment to `sdk-v*` tags. Configure required
+   reviewers, enable **Prevent self-review**, and disallow token-based
+   publishing on npm.
+8. Keep the repository public for npm provenance. The release verification job
+   checks visibility, protection for `main` and the tag, and the `npm`
+   environment's independent review settings. Configure a reviewer other than
+   the maintainer triggering the release before pushing a release tag.
 
 Bootstrap commands, after creating or joining the `@meter-mcp` npm organization:
 
@@ -37,8 +44,9 @@ npm publish --workspace @meter-mcp/adapters --access public
 npm publish --workspace @meter-mcp/cli --access public
 ```
 
-Then install npm 11.11.0 or newer, matching the version the publish workflow
-pins, and register the workflow as the trusted publisher for each package:
+Then install npm 11.11.0 or newer and register the workflow as the trusted
+publisher for each package. The publish job uses the npm CLI bundled with its
+pinned Node.js release:
 
 ```bash
 npm install --global npm@latest
@@ -56,17 +64,21 @@ Subsequent releases use GitHub OIDC and do not use a long-lived npm token.
 1. Add a changeset with `npm run changeset` for every user-visible SDK change.
 2. Merge the generated version changes from `npm run version:packages`.
 3. Run `npm run verify` from a clean checkout.
-4. Create and push the matching tag, for example `sdk-v0.2.0`.
-5. Approve the protected `npm` environment deployment.
+4. Create and push the matching protected tag, for example `sdk-v0.2.0`, on the
+   verified commit on `main`.
+5. Review the verified commit and approve the `npm` environment deployment.
 6. Confirm all four packages have the expected version, provenance, README, license, and repository link on npm.
 
-Before anything is published, the workflow runs `scripts/verify-sdk-release.mjs`,
-which rejects package versions that have diverged from each other, a tag that is
-not exactly `sdk-v<version>`, and any manifest missing the `publishConfig` or
-`repository.url` that trusted publishing is bound to. It then runs the full
-`npm run verify` gate: build, tests, typecheck, package-metadata lint, OpenAPI
-check, packed-consumer install, and `npm audit`. Packages publish in dependency
-order: SDK, MCP, adapters, CLI.
+The verification job checks that the tagged commit is reachable from `main`
+and that the tag and package manifests agree. It runs `npm run verify` and
+uploads the same tarballs tested by the packed-consumer checks. This job has
+read-only repository access.
+
+The GitHub-hosted publish job receives npm OIDC permission after environment
+approval. It downloads the artifact by ID from the same workflow run and
+checks the tarball digest recorded by the verification job. It publishes the
+four archives with lifecycle scripts disabled, in dependency order: SDK, MCP,
+adapters, CLI.
 
 ## Recovery
 
@@ -74,6 +86,8 @@ Never overwrite a published version. Fix the issue, add a changeset, and
 publish a new patch version. Use npm deprecation messages for a defective
 version instead of unpublishing it unless npm security policy requires removal.
 
-Re-running the workflow after a partial failure is safe: each publish step
-queries the registry first and skips any version already there, so only the
-packages that did not make it are published.
+After a partial failure, rerun the failed job within the artifact's 14-day
+retention period. The publish job reuses the verified artifact. It skips a
+package only if the existing registry entry has the same tarball integrity.
+Any mismatch stops the run. If the verified artifact has expired, prepare a
+new patch release rather than replacing any existing version.

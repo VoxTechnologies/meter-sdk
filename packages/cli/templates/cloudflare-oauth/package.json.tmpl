@@ -6,16 +6,17 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "vitest run",
+    "test": "tsx --test src/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@cloudflare/workers-oauth-provider": "^0.8.2"
+    "@cloudflare/workers-oauth-provider": "1.4.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5",
+    "@types/node": "^24.0.0",
+    "tsx": "^4.22.4",
     "typescript": "^5.9.0",
-    "vitest": "^3.2.0",
-    "wrangler": "^4.0.0"
+    "wrangler": "^4.36.0"
   }
 }

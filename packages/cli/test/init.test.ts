@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,17 +45,20 @@ test("init scaffolds the template, registers the service, and saves the profile"
     echo: 1,
     summarize: 5,
   });
-  assert.equal((upserts[0] as { customerLocalId: string }).customerLocalId, "cli-test");
+  const customerId = (upserts[0] as { customerLocalId: string }).customerLocalId;
+  assert.match(customerId, /^meter-dev-[a-f0-9-]+$/);
   assert.equal((upserts[0] as { initialCredits: number }).initialCredits, 1000);
   assert.ok(existsSync(join(projectDir, "src", "server.ts")));
   const env = readFileSync(join(projectDir, ".env"), "utf8");
   assert.match(env, /METER_API_URL=https:\/\/meter\.example/);
   assert.match(env, /METER_SERVICE_API_KEY=sk_new/);
+  assert.ok(env.includes(`METER_MCP_CUSTOMER_ID=${customerId}`));
+  assert.match(env, /^METER_MCP_TOKEN=[a-f0-9]{64}$/m);
+  assert.equal(statSync(join(projectDir, ".env")).mode & 0o777, 0o600);
   const pkg = JSON.parse(readFileSync(join(projectDir, "package.json"), "utf8"));
   assert.equal(pkg.name, "my-books");
   const config = loadCliConfig(configFile);
   assert.equal(config.profiles["my-books"]?.apiKey, "sk_new");
-  assert.equal(config.profiles["my-books"]?.testCustomerApiKey, "cust_sk_test");
   assert.equal(config.activeProfile, "my-books");
 });
 
@@ -162,7 +165,7 @@ test("init resolves templates from the BUILT bundle end-to-end", async (t) => {
     assert.match(env, /METER_SERVICE_ID=distproj/);
     assert.match(env, /METER_SERVICE_API_KEY=sk_dist/);
     const savedConfig = loadCliConfig(join(xdg, "meter", "config.json"));
-    assert.equal(savedConfig.profiles.distproj?.testCustomerApiKey, "cust_sk_dist");
+    assert.equal(savedConfig.profiles.distproj?.apiKey, "sk_dist");
 
     // Regression: `--profile` used to carry a commander default of "default", so
     // resolveConnection's `overrides.profile ?? config.activeProfile` fallback never

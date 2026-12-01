@@ -33,7 +33,7 @@ function constantTimeEqual(left: string, right: string): boolean {
   return mismatch === 0;
 }
 
-async function hmacHex(secret: string, payload: string): Promise<string> {
+async function hmacHex(secret: string, payload: Uint8Array<ArrayBuffer>): Promise<string> {
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey(
     "raw",
@@ -42,7 +42,7 @@ async function hmacHex(secret: string, payload: string): Promise<string> {
     false,
     ["sign"]
   );
-  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(payload));
+  const signature = await crypto.subtle.sign("HMAC", key, payload);
   return Array.from(new Uint8Array(signature), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
@@ -56,6 +56,7 @@ export async function verifyMeterWebhookSignature(input: {
   if (!input.secret) throw new MeterWebhookSignatureError("Webhook signing secret is required");
   const parsed = parseSignature(input.signature);
   const now = input.now ?? Date.now();
+  if (!Number.isFinite(now)) throw new MeterWebhookSignatureError("now must be finite");
   const toleranceSeconds = input.toleranceSeconds ?? 300;
   if (!Number.isFinite(toleranceSeconds) || toleranceSeconds < 0) {
     throw new MeterWebhookSignatureError("toleranceSeconds must be a non-negative number");
@@ -63,11 +64,13 @@ export async function verifyMeterWebhookSignature(input: {
   if (Math.abs(Math.floor(now / 1000) - parsed.timestamp) > toleranceSeconds) {
     throw new MeterWebhookSignatureError("Webhook signature timestamp is outside tolerance");
   }
-  const payload =
-    typeof input.payload === "string"
-      ? input.payload
-      : new TextDecoder().decode(input.payload);
-  const expected = await hmacHex(input.secret, `${parsed.timestamp}.${payload}`);
+  const encoder = new TextEncoder();
+  const prefix = encoder.encode(`${parsed.timestamp}.`);
+  const body = typeof input.payload === "string" ? encoder.encode(input.payload) : input.payload;
+  const payload = new Uint8Array(prefix.length + body.length);
+  payload.set(prefix);
+  payload.set(body, prefix.length);
+  const expected = await hmacHex(input.secret, payload);
   if (!parsed.signatures.some((signature) => constantTimeEqual(signature, expected))) {
     throw new MeterWebhookSignatureError("Webhook signature verification failed");
   }
