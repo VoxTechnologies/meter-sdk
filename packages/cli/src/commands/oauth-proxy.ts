@@ -2,7 +2,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync
 import { spawnSync } from "node:child_process";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CliError } from "../config.js";
+import { CliError, secureEndpoint } from "../config.js";
 import type { CliIo } from "../context.js";
 
 function packageRoot(): string {
@@ -49,13 +49,16 @@ export async function runOAuthProxy(opts: {
   const backendUrl = (
     opts.backendUrl ?? (await io.prompt("Service backend base URL (e.g. https://svc.example.com): "))
   ).trim();
-  if (!/^https?:\/\//.test(backendUrl)) {
-    throw new CliError("backend URL must be an http(s) URL");
+  const backend = secureEndpoint(backendUrl);
+  if (backend.protocol !== "https:" || backend.pathname !== "/" || backend.search) {
+    throw new CliError("backend URL must be an HTTPS origin");
   }
   const mcpPath = (opts.mcpPath ?? "/api/mcp").trim();
-  if (!mcpPath.startsWith("/")) throw new CliError("mcp path must start with /");
+  if (!/^\/(?!\/)[^?#\\\s]*$/.test(mcpPath)) throw new CliError("mcp path must be an absolute path");
   const buyerHeader = (opts.buyerHeader ?? "x-meter-buyer-token").trim().toLowerCase();
-  if (!/^[a-z0-9-]+$/.test(buyerHeader)) throw new CliError("buyer header must be a valid HTTP header name");
+  if (!/^(authorization|x-[a-z0-9-]+)$/.test(buyerHeader) || buyerHeader === "x-meter-customer-id") {
+    throw new CliError("buyer header must be Authorization or a dedicated X- header");
+  }
   const serviceName = (opts.serviceName ?? name).trim();
 
   const templates = join(packageRoot(), "templates", "cloudflare-oauth");
@@ -69,15 +72,19 @@ export async function runOAuthProxy(opts: {
 
   const tokens: Record<string, string> = {
     __PROJECT_NAME__: name,
-    __BACKEND_BASE_URL__: backendUrl.replace(/\/$/, ""),
+    __BACKEND_BASE_URL__: backend.origin,
     __MCP_PATH__: mcpPath,
     __BUYER_HEADER__: buyerHeader,
     __SERVICE_NAME__: serviceName,
   };
-  const expand = (template: string) =>
-    Object.entries(tokens).reduce((text, [token, value]) => text.replaceAll(token, value), template);
-  const render = (from: string, to: string) =>
-    writeFileSync(join(targetDir, to), expand(readFileSync(join(templates, from), "utf8")));
+  const render = (from: string, to: string) => {
+    const content = readFileSync(join(templates, from), "utf8").replace(/__[A-Z_]+__/g, (token) => {
+      const value = tokens[token];
+      if (value === undefined) return token;
+      return to === "wrangler.jsonc" && token !== "__PROJECT_NAME__" ? JSON.stringify(value) : value;
+    });
+    writeFileSync(join(targetDir, to), content);
+  };
   render("package.json.tmpl", "package.json");
   render("wrangler.jsonc.tmpl", "wrangler.jsonc");
   render("gitignore.tmpl", ".gitignore");
@@ -87,7 +94,7 @@ export async function runOAuthProxy(opts: {
     const install =
       opts.execInstall ??
       ((cwd: string) => {
-        const result = spawnSync("npm", ["install"], { cwd, stdio: "inherit" });
+        const result = spawnSync("npm", ["install", "--ignore-scripts"], { cwd, stdio: "inherit" });
         if (result.status !== 0) throw new CliError("npm install failed");
       });
     install(targetDir);
@@ -97,9 +104,8 @@ export async function runOAuthProxy(opts: {
   io.out(`Done. Next steps:`);
   io.out(`  cd ${relative(process.cwd(), targetDir) || "."}`);
   io.out(`  npx wrangler kv namespace create OAUTH_KV   # paste the id into wrangler.jsonc`);
-  io.out(`  npm run deploy`);
+  io.out(`  Set PUBLIC_MCP_URL and the rate limit namespace in wrangler.jsonc, then run npm run deploy.`);
   io.out("");
-  io.out(`Your backend must expose POST /api/meter/customers and`);
-  io.out(`POST /api/meter/customers/:id/token (see README). Point an MCP client's`);
-  io.out(`OAuth connector at the deployed Worker's /mcp endpoint.`);
+  io.out(`The backend must expose POST /api/meter/customers/:id/token (see README).`);
+  io.out(`Point an MCP client's OAuth connector at the deployed Worker's /mcp endpoint.`);
 }

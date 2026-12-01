@@ -14,13 +14,16 @@ test("direct mode posts tools/call with x-customer-id and prints the balance", a
     tool: "echo",
     args: '{"text":"hi"}',
     url: "http://localhost:8787/mcp",
+    directToken: "synthetic",
     fetchImpl: async (input, init) => {
       assert.equal(String(input), "http://localhost:8787/mcp");
+      assert.equal(init?.redirect, "manual");
       captured = { headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) };
       return Response.json({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "hi" }] } });
     },
   });
   assert.equal(captured!.headers.get("x-customer-id"), "cli-test");
+  assert.equal(captured!.headers.get("authorization"), "Bearer synthetic");
   const body = captured!.body as { method: string; params: { name: string; arguments: unknown } };
   assert.equal(body.method, "tools/call");
   assert.equal(body.params.name, "echo");
@@ -40,6 +43,26 @@ test("direct mode parses SSE responses", async () => {
       ),
   });
   assert.match(lines.join("\n"), /sse-hi/);
+});
+
+test("direct mode returns once its SSE result arrives even if the stream stays open", { timeout: 1000 }, async () => {
+  const { ctx, lines } = stubContext(() => envelope);
+  let cancelled = false;
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(
+        'data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"streamed"}]}}\n\n'
+      ));
+    },
+    cancel() { cancelled = true; },
+  });
+  await runCall(ctx, {
+    tool: "echo",
+    url: "http://127.0.0.1:8787/mcp",
+    fetchImpl: async () => new Response(stream, { headers: { "content-type": "text/event-stream" } }),
+  });
+  assert.equal(cancelled, true);
+  assert.match(lines.join("\n"), /streamed/);
 });
 
 test("rejects a non-integer --grant at the runner boundary", async () => {

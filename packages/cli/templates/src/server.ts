@@ -1,4 +1,5 @@
-import { createServer, type IncomingMessage } from "node:http";
+import { timingSafeEqual } from "node:crypto";
+import { createServer } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { registerPaidTool, type McpServerLike, type McpPaymentRequiredResult } from "@meter-mcp/mcp";
@@ -11,22 +12,16 @@ const meter = new MeterPublicApiClient({
   serviceApiKey: process.env.METER_SERVICE_API_KEY!,
 });
 
-// Demo-grade buyer identification: the caller names itself with a header.
-// Replace with real authentication (API keys, OAuth) before production.
-type RequestExtra = {
-  requestInfo?: { headers?: Record<string, string | string[] | undefined> };
-};
-
-function customerFromHeaders({ extra }: { extra: RequestExtra }): string {
-  const header = extra.requestInfo?.headers?.["x-customer-id"];
-  const value = Array.isArray(header) ? header[0] : header;
-  if (!value) throw new Error("missing x-customer-id header");
-  return value;
+const customerId = process.env.METER_MCP_CUSTOMER_ID?.trim();
+const token = process.env.METER_MCP_TOKEN;
+if (!customerId || !process.env.METER_SERVICE_API_KEY || !token || !/^[a-f0-9]{64}$/.test(token)) {
+  throw new Error("Configure METER_MCP_CUSTOMER_ID and a 32-byte hex METER_MCP_TOKEN");
 }
+const expectedAuthorization = Buffer.from(`Bearer ${token}`);
 
 type ToolResult = { content: Array<{ type: "text"; text: string }> };
 
-function buildMcpServer(): McpServer {
+function buildMcpServer(authenticatedCustomerId: string): McpServer {
   const server = new McpServer({
     name: process.env.METER_SERVICE_ID ?? "my-service",
     version: "0.1.0",
@@ -40,7 +35,7 @@ function buildMcpServer(): McpServer {
   // every tool's pricing and handler below stays fully type-checked.
   const paidServer = server as unknown as McpServerLike<
     { text: string },
-    RequestExtra,
+    unknown,
     ToolResult | McpPaymentRequiredResult
   >;
 
@@ -50,9 +45,9 @@ function buildMcpServer(): McpServer {
     name: "echo",
     definition: {
       description: "Echo the input back (flat price)",
-      inputSchema: { text: z.string() },
+      inputSchema: { text: z.string().max(16_384) },
     },
-    billing: { customer: customerFromHeaders, credits: 1 },
+    billing: { customer: () => authenticatedCustomerId, credits: 1 },
     handler: async (input) => ({
       content: [{ type: "text" as const, text: input.text }],
     }),
@@ -64,10 +59,10 @@ function buildMcpServer(): McpServer {
     name: "summarize",
     definition: {
       description: "Summarize text (price scales with input size)",
-      inputSchema: { text: z.string() },
+      inputSchema: { text: z.string().max(16_384) },
     },
     billing: {
-      customer: customerFromHeaders,
+      customer: () => authenticatedCustomerId,
       // Input-based dynamic pricing: 1 credit per started 100 chars, plus base 1.
       credits: ({ input }) => 1 + Math.ceil(input.text.length / 100),
     },
@@ -79,36 +74,41 @@ function buildMcpServer(): McpServer {
   return server;
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
-  const raw = Buffer.concat(chunks).toString("utf8");
-  return raw ? JSON.parse(raw) : undefined;
-}
-
 const port = Number(process.env.PORT ?? 8787);
 
-createServer(async (req, res) => {
+createServer({ headersTimeout: 10_000, requestTimeout: 30_000 }, async (req, res) => {
   if (req.method !== "POST" || req.url !== "/mcp") {
     res.statusCode = 404;
     res.end();
     return;
   }
+  const authorization = Buffer.from(req.headers.authorization ?? "");
+  if (authorization.length !== expectedAuthorization.length ||
+      !timingSafeEqual(authorization, expectedAuthorization)) {
+    res.writeHead(401, { "www-authenticate": "Bearer", "connection": "close" }).end();
+    return;
+  }
+  if (req.headers["x-customer-id"] !== undefined && req.headers["x-customer-id"] !== customerId) {
+    res.writeHead(403, { "connection": "close" }).end();
+    return;
+  }
   try {
-    const body = await readJson(req);
     // Stateless mode: a fresh server+transport pair per request.
-    const server = buildMcpServer();
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    const server = buildMcpServer(customerId);
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      maxRequestBodySize: 1024 * 1024,
+    });
     res.on("close", () => {
       void transport.close();
       void server.close();
     });
     await server.connect(transport);
-    await transport.handleRequest(req, res, body);
-  } catch (error) {
-    res.statusCode = 500;
-    res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+    await transport.handleRequest(req, res);
+  } catch {
+    if (res.headersSent) res.destroy();
+    else res.writeHead(500, { "content-type": "application/json" }).end(JSON.stringify({ error: "mcp_request_failed" }));
   }
-}).listen(port, () => {
-  console.log(`MCP server listening on http://localhost:${port}/mcp`);
+}).listen(port, "127.0.0.1", () => {
+  console.log(`MCP server listening on http://127.0.0.1:${port}/mcp`);
 });

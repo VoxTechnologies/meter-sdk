@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInit } from "../src/commands/init.js";
+import worker from "../templates/cloudflare/src/server.js";
 
 const mocks = () => ({
   onboarding: {
@@ -62,6 +63,8 @@ test("init --target cloudflare scaffolds a Workers project", async () => {
   // The secret lands in .dev.vars (wrangler dev reads it) and is gitignored.
   const devVars = readFileSync(join(projectDir, ".dev.vars"), "utf8");
   assert.match(devVars, /METER_SERVICE_API_KEY=sk_new/);
+  assert.match(devVars, /^METER_MCP_TOKEN=[a-f0-9]{64}$/m);
+  assert.equal(statSync(join(projectDir, ".dev.vars")).mode & 0o777, 0o600);
   const gitignore = readFileSync(join(projectDir, ".gitignore"), "utf8");
   assert.match(gitignore, /\.dev\.vars/);
   assert.match(gitignore, /\.wrangler/);
@@ -87,4 +90,25 @@ test("init defaults to the node target", async () => {
   const server = readFileSync(join(projectDir, "src", "server.ts"), "utf8");
   assert.match(server, /node:http/);
   assert.ok(!existsSync(join(projectDir, "wrangler.jsonc")));
+});
+
+test("the generated Worker binds a development credential to its configured buyer", async () => {
+  const env = {
+    METER_API_URL: "https://meter.example",
+    METER_SERVICE_ID: "wx",
+    METER_SERVICE_API_KEY: "synthetic",
+    METER_MCP_CUSTOMER_ID: "local-buyer",
+    METER_MCP_TOKEN: "a".repeat(64),
+  };
+  const endpoint = "https://worker.example/mcp";
+  const unsigned = await worker.fetch(new Request(endpoint, { method: "POST" }), env);
+  assert.equal(unsigned.status, 401);
+  const otherBuyer = await worker.fetch(new Request(endpoint, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${env.METER_MCP_TOKEN}`,
+      "x-customer-id": "different-buyer",
+    },
+  }), env);
+  assert.equal(otherBuyer.status, 403);
 });

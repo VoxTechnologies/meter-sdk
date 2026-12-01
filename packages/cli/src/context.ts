@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { MeterPublicApiClient } from "@meter-mcp/sdk";
-import { resolveConnection, type ResolvedConnection } from "./config.js";
+import { loadCliConfig, resolveConnection, type ResolvedConnection } from "./config.js";
 
 export type CliIo = {
   out: (line: string) => void;
@@ -52,7 +52,7 @@ export function createContext(
   io: CliIo,
   fetchImpl?: typeof fetch
 ): CliContext {
-  const connection = resolveConnection(overrides);
+  const connection = resolveConnection(overrides, process.env, loadCliConfig(overrides.configPath));
   return {
     client: new MeterPublicApiClient({
       baseUrl: connection.baseUrl,

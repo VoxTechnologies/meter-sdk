@@ -17,7 +17,7 @@ test("oauth-proxy scaffolds a generic Workers OAuth proxy with the target in wra
     backendUrl: "https://svc.example.com/",
     mcpPath: "/api/mcp/fto",
     buyerHeader: "x-svc-buyer-token",
-    serviceName: "Demo FTO",
+    serviceName: 'Demo "FTO"',
     install: false,
     io,
   });
@@ -35,7 +35,7 @@ test("oauth-proxy scaffolds a generic Workers OAuth proxy with the target in wra
   assert.match(wrangler, /"BACKEND_BASE_URL":\s*"https:\/\/svc\.example\.com"/);
   assert.match(wrangler, /"MCP_PATH":\s*"\/api\/mcp\/fto"/);
   assert.match(wrangler, /"BUYER_HEADER":\s*"x-svc-buyer-token"/);
-  assert.match(wrangler, /"SERVICE_NAME":\s*"Demo FTO"/);
+  assert.equal(JSON.parse(wrangler).vars.SERVICE_NAME, 'Demo "FTO"');
   assert.match(wrangler, /nodejs_compat/);
 
   // package.json wires the OAuth provider + wrangler; ships the test.
@@ -52,11 +52,12 @@ test("oauth-proxy rejects a non-http backend URL", async () => {
   const workDir = mkdtempSync(join(tmpdir(), "meter-oauth-"));
   await assert.rejects(
     runOAuthProxy({
-      name: "x",
+      name: "oauth-worker",
       dir: join(workDir, "x"),
       backendUrl: "ftp://nope",
       install: false,
       io,
     }),
+    /URL must use HTTPS/,
   );
 });

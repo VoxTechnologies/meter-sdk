@@ -3,17 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "workspaces": [
-    "packages/*"
-  ],
-  "engines": {
-    "node": ">=20"
-  },
+  "workspaces": ["packages/*"],
+  "engines": { "node": ">=20" },
   "packageManager": "npm@11.3.0",
   "scripts": {
     "build": "npm run build -w @meter-mcp/sdk && npm run build -w @meter-mcp/mcp && npm run build -w @meter-mcp/adapters && npm run build -w @meter-mcp/cli",
-    "typecheck": "npm run typecheck -w @meter-mcp/sdk && npm run typecheck -w @meter-mcp/mcp && npm run typecheck -w @meter-mcp/adapters && npm run typecheck -w @meter-mcp/cli && npm run typecheck:examples && npm run typecheck:templates",
-    "test": "npm test -w @meter-mcp/sdk && npm test -w @meter-mcp/mcp && npm test -w @meter-mcp/adapters && npm test -w @meter-mcp/cli",
+    "typecheck": "npm run typecheck -w @meter-mcp/sdk && npm run typecheck -w @meter-mcp/mcp && npm run typecheck -w @meter-mcp/adapters && npm run typecheck -w @meter-mcp/cli && npm run typecheck:examples && npm run typecheck:templates && tsc -p packages/cli/templates/cloudflare-oauth/tsconfig.json",
+    "test": "npm test -w @meter-mcp/sdk && npm test -w @meter-mcp/mcp && npm test -w @meter-mcp/adapters && npm test -w @meter-mcp/cli && tsx --test packages/cli/templates/cloudflare-oauth/src/*.test.ts",
     "lint:packages": "publint packages/sdk && publint packages/mcp && publint packages/adapters && attw --pack packages/sdk && attw --pack packages/mcp && attw --pack packages/adapters && publint packages/cli && attw --pack packages/cli",
     "typecheck:examples": "tsc -p examples/meter-sdk/tsconfig.json",
     "typecheck:templates": "tsc -p packages/cli/templates/tsconfig.json",
@@ -26,19 +22,25 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
     "@changesets/cli": "^3.0.3",
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@cloudflare/workers-oauth-provider": "1.4.0",
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "^24.0.0",
     "publint": "^0.3.21",
     "tsup": "^8.5.1",
     "tsx": "^4.22.4",
     "typescript": "^5.9.0",
-    "zod": "^3.25.76"
+    "zod": "4.6.7"
   },
   "overrides": {
-    "tsup": {
-      "esbuild": "^0.28.1"
-    },
-    "@hono/node-server": "^2.0.5",
-    "fast-uri": "^3.1.4"
+    "tsup": { "esbuild": "^0.28.1" },
+    "@hono/node-server": "^2.1.11",
+    "body-parser": "^2.4.0",
+    "cross-spawn": "^7.1.2",
+    "fast-uri": "^3.1.9",
+    "hono": "^4.13.23",
+    "ip-address": "^10.7.7",
+    "proxy-addr": "^2.0.8",
+    "qs": "^6.17.1"
   }
 }

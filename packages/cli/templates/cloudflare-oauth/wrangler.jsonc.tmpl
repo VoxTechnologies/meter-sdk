@@ -10,11 +10,20 @@
       "id": "REPLACE_WITH_KV_ID"
     }
   ],
+  "ratelimits": [
+    {
+      "name": "OAUTH_RATE_LIMIT",
+      "namespace_id": "1001",
+      "simple": { "limit": 10, "period": 60 }
+    }
+  ],
   "vars": {
-    "BACKEND_BASE_URL": "__BACKEND_BASE_URL__",
-    "MCP_PATH": "__MCP_PATH__",
-    "BUYER_HEADER": "__BUYER_HEADER__",
-    "SERVICE_NAME": "__SERVICE_NAME__"
+    "BACKEND_BASE_URL": __BACKEND_BASE_URL__,
+    "MCP_PATH": __MCP_PATH__,
+    "BUYER_HEADER": __BUYER_HEADER__,
+    "SERVICE_NAME": __SERVICE_NAME__,
+    "PUBLIC_MCP_URL": "",
+    "ALLOW_ANONYMOUS_BUYERS": "false"
   },
   "observability": {
     "enabled": true

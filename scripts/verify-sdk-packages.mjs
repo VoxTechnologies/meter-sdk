@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +39,17 @@ try {
       assert.ok(files.includes(required), `${workspace} is missing ${required}`);
     }
     assert.ok(!files.some((file) => file.startsWith("src/") || file.startsWith("test/")), `${workspace} leaks source or tests`);
+    if (workspace === "./packages/cli") {
+      for (const required of [
+        "dist/cli.js",
+        "templates/src/server.ts",
+        "templates/cloudflare/src/server.ts",
+        "templates/cloudflare-oauth/src/index.ts",
+        "templates/cloudflare-oauth/src/body.ts",
+      ]) {
+        assert.ok(files.includes(required), `${workspace} is missing ${required}`);
+      }
+    }
     tarballs.push(path.join(temp, output.filename));
   }
 
@@ -93,6 +104,14 @@ try {
   run(path.join(root, "node_modules/.bin/tsc"), ["-p", "tsconfig.json"], { cwd: consumer });
 
   const manifests = tarballs.map((tarball) => path.basename(tarball));
+  const exportDirectory = process.env.METER_VERIFIED_PACKAGES_DIR;
+  if (exportDirectory) {
+    const destination = path.resolve(root, exportDirectory);
+    mkdirSync(destination, { mode: 0o700 });
+    for (const tarball of tarballs) {
+      copyFileSync(tarball, path.join(destination, path.basename(tarball)), constants.COPYFILE_EXCL);
+    }
+  }
   console.log(JSON.stringify({ ok: true, tarballs: manifests, consumer: ["esm", "commonjs", "typescript-esm", "typescript-commonjs"] }, null, 2));
 } finally {
   rmSync(temp, { recursive: true, force: true });

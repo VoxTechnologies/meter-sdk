@@ -1,3 +1,6 @@
+import { readBoundedText } from './body'
+import { backendOrigin } from './config'
+
 // Thin client for the service backend's Meter customer surface. The Worker owns
 // no billing logic — buyer tokens are minted by the backend, and MCP tool calls
 // pass straight through (see mcp.ts). The backend must expose:
@@ -12,6 +15,7 @@
 export type BuyerProps = {
   customerLocalId: string
   buyerToken: string
+  buyerTokenExpiresAt?: number
   backendBaseUrl: string
   mcpPath: string
   buyerHeader: string
@@ -19,7 +23,8 @@ export type BuyerProps = {
 
 async function readJson(res: Response): Promise<unknown> {
   try {
-    return await res.json()
+    const body = await readBoundedText(res.body, 16 * 1024)
+    return body === null ? undefined : JSON.parse(body)
   } catch {
     return undefined
   }
@@ -28,15 +33,25 @@ async function readJson(res: Response): Promise<unknown> {
 export async function provisionBuyer(input: {
   backendBaseUrl: string
   fetchImpl?: typeof fetch
+  consentHandle?: string
 }): Promise<{ customerLocalId: string; buyerToken: string } | null> {
   const doFetch = input.fetchImpl ?? fetch
-  const customerLocalId = `oauth-${crypto.randomUUID()}`
-  const res = await doFetch(`${input.backendBaseUrl}/api/meter/customers`, {
+  const id = input.consentHandle
+    ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input.consentHandle))))
+        .slice(0, 16).map((byte) => byte.toString(16).padStart(2, '0')).join('')
+    : crypto.randomUUID()
+  const customerLocalId = `oauth-${id}`
+  const res = await doFetch(`${backendOrigin(input.backendBaseUrl)}/api/meter/customers`, {
     method: 'POST',
-    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(10_000),
+    headers: { accept: 'application/json', 'content-type': 'application/json', 'idempotency-key': customerLocalId },
     body: JSON.stringify({ customerLocalId, name: `MCP OAuth buyer ${customerLocalId.slice(0, 14)}` }),
   })
-  if (!res.ok) return null
+  if (!res.ok) {
+    void res.body?.cancel().catch(() => undefined)
+    return null
+  }
   const payload = (await readJson(res)) as { buyerToken?: string } | undefined
   if (!payload || typeof payload.buyerToken !== 'string') return null
   return { customerLocalId, buyerToken: payload.buyerToken }
@@ -49,23 +64,33 @@ export async function mintShortLivedToken(input: {
   buyerHeader: string
   customerLocalId: string
   buyerToken: string
-  ttlSeconds?: number
+  ttlSeconds: number
   fetchImpl?: typeof fetch
-}): Promise<string | null> {
+}): Promise<{ buyerToken: string; expiresAt: number } | null> {
   const doFetch = input.fetchImpl ?? fetch
+  if (input.customerLocalId === '.' || input.customerLocalId === '..') return null
+  const requestedAt = Date.now()
   const res = await doFetch(
-    `${input.backendBaseUrl}/api/meter/customers/${encodeURIComponent(input.customerLocalId)}/token`,
+    `${backendOrigin(input.backendBaseUrl)}/api/meter/customers/${encodeURIComponent(input.customerLocalId)}/token`,
     {
       method: 'POST',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10_000),
       headers: {
         accept: 'application/json',
         'content-type': 'application/json',
         [input.buyerHeader]: input.buyerToken,
       },
-      body: JSON.stringify(input.ttlSeconds !== undefined ? { ttlSeconds: input.ttlSeconds } : {}),
+      body: JSON.stringify({ ttlSeconds: input.ttlSeconds }),
     },
   )
-  if (!res.ok) return null
-  const payload = (await readJson(res)) as { buyerToken?: string } | undefined
-  return payload && typeof payload.buyerToken === 'string' ? payload.buyerToken : null
+  if (!res.ok) {
+    void res.body?.cancel().catch(() => undefined)
+    return null
+  }
+  const payload = (await readJson(res)) as { buyerToken?: unknown; expiresIn?: unknown } | undefined
+  if (typeof payload?.buyerToken !== 'string' || !payload.buyerToken ||
+      typeof payload.expiresIn !== 'number' || !Number.isSafeInteger(payload.expiresIn) ||
+      payload.expiresIn < 60 || payload.expiresIn > input.ttlSeconds) return null
+  return { buyerToken: payload.buyerToken, expiresAt: requestedAt + payload.expiresIn * 1000 }
 }

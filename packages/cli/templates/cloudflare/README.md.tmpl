@@ -1,8 +1,7 @@
 # __PROJECT_NAME__
 
-An MCP server with embedded Meter billing, running on **Cloudflare Workers**.
-Each tool call reserves prepaid credits, runs, then commits the actual price; an
-insufficient balance returns `payment_required` instead of running for free.
+A Cloudflare Workers MCP template with embedded Meter billing. It uses a
+per-project development credential bound to one configured buyer.
 
 ## Run it locally
 
@@ -10,45 +9,32 @@ insufficient balance returns `payment_required` instead of running for free.
 npm run dev
 ```
 
-`wrangler dev` serves on `http://localhost:8787/mcp` and reads the service API
-key from `.dev.vars`. In another terminal, call a tool through the Meter CLI
-(the caller identifies the buyer with an `x-customer-id` header, which
-`meter call` sends as `--customer`):
+Wrangler serves the Worker locally on port 8787. In another terminal:
 
 ```bash
-meter call echo --url http://localhost:8787/mcp --args '{"text":"hi"}'
-```
-
-Then watch the usage events land in your Meter service:
-
-```bash
+METER_MCP_TOKEN="$(sed -n 's/^METER_MCP_TOKEN=//p' .dev.vars)" \
+  meter call echo --url http://127.0.0.1:8787/mcp \
+  --customer "$(sed -n 's/^METER_MCP_CUSTOMER_ID=//p' .dev.vars)" --args '{"text":"hi"}'
 meter events tail
 ```
 
-## Deploy
+When reusing an existing Meter service, first set the buyer ID in `.dev.vars`
+to a funded test account. The CLI installs dependencies with lifecycle scripts
+disabled. `.dev.vars` holds the credentials and is gitignored.
 
-The service API key is a secret, so it lives in `.dev.vars` (gitignored) for
-local dev and in Wrangler's secret store for production — never in
-`wrangler.jsonc`:
+## Deploy to a protected route
+
+The template disables the public `workers.dev` and preview URLs. Configure a
+protected route and a dedicated buyer before deployment. Keep the Meter service
+API key and a freshly generated 32-byte hex MCP token in the Workers secret
+store. Set `METER_MCP_CUSTOMER_ID` to the account bound to that token.
 
 ```bash
-npx wrangler secret put METER_SERVICE_API_KEY   # paste the key from .dev.vars
+npx wrangler secret put METER_SERVICE_API_KEY
+npx wrangler secret put METER_MCP_TOKEN
 npm run deploy
 ```
 
-`wrangler.jsonc` already carries the non-secret `METER_API_URL` and
-`METER_SERVICE_ID` as plain vars.
-
-## Switching to the Meter gateway
-
-The commands above call this server directly. To put Meter's hosted gateway in
-front of it — so credit checks, auto-recharge, and customer auth run at the
-edge instead of in this Worker — deploy it, then point your service's
-integration at its URL:
-
-```bash
-meter integration update --upstream-url <deployed URL> --gateway-enabled true
-```
-
-Callers then hit the gateway URL, and Meter forwards paid, authenticated
-requests upstream to this Worker.
+For multi-buyer use, verify each buyer's credentials and derive the billing ID
+from that identity. A deployment behind the Meter gateway requires an origin
+access policy and one billing owner.

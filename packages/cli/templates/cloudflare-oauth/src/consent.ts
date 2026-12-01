@@ -1,4 +1,6 @@
-function escapeHtml(value: string): string {
+import type { ConsentDescription } from '@cloudflare/workers-oauth-provider'
+
+export function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -12,14 +14,22 @@ function escapeHtml(value: string): string {
 // fresh buyer or pasting an existing buyer token.
 export function renderConsentPage(input: {
   serviceName: string
-  clientName: string
-  encodedState: string
-  error?: string
+  details: ConsentDescription
+  handle: string
+  allowProvision: boolean
 }): string {
   const service = escapeHtml(input.serviceName)
-  const client = escapeHtml(input.clientName)
-  const state = escapeHtml(input.encodedState)
-  const error = input.error ? `<p class="error">${escapeHtml(input.error)}</p>` : ''
+  const client = escapeHtml(input.details.clientName)
+  const handle = escapeHtml(input.handle)
+  const publisher = input.details.clientDomain
+    ? `Verified publisher: ${escapeHtml(input.details.clientDomain)}.`
+    : 'The client registered its own display name.'
+  const localWarning = input.details.redirectIsLoopback
+    ? '<p>Continue only if you started the connection from the app on this computer.</p>'
+    : ''
+  const newBuyer = input.allowProvision
+    ? '<label><input type="radio" name="mode" value="new"> Create a new buyer account with 0 credits</label>'
+    : ''
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -39,20 +49,21 @@ export function renderConsentPage(input: {
 </head>
 <body>
 <h1>Connect <strong>${client}</strong> to ${service}</h1>
-<p>Tool calls are billed in prepaid credits. Approving creates or links a buyer credit account for this connection.</p>
-${error}
+<p>${publisher} Access is sent to <strong>${escapeHtml(input.details.redirectHost)}</strong>.</p>
+${localWarning}
+<p>Approval allows this client to run MCP tools using your prepaid credits.</p>
 <form method="post" action="/authorize">
-  <input type="hidden" name="state" value="${state}">
+  <input type="hidden" name="handle" value="${handle}">
   <fieldset>
-    <label><input type="radio" name="mode" value="new" checked> Create a new buyer account</label>
-    <p class="hint">Starts at 0 credits. Top up from the payment link a tool returns when credits run out.</p>
-    <label><input type="radio" name="mode" value="existing"> Use an existing buyer</label>
+    <label><input type="radio" name="mode" value="existing" checked> Use an existing buyer</label>
+    ${newBuyer}
     <label for="customerLocalId">Buyer customer id</label>
     <input type="text" id="customerLocalId" name="customerLocalId" autocomplete="off">
     <label for="buyerToken">Buyer token</label>
     <input type="password" id="buyerToken" name="buyerToken" autocomplete="off">
   </fieldset>
-  <button type="submit">Approve connection</button>
+  <button type="submit" name="decision" value="approve">Approve connection</button>
+  <button type="submit" name="decision" value="deny">Deny</button>
 </form>
 </body>
 </html>`
@@ -66,12 +77,12 @@ export function renderProvisionedPage(input: {
   serviceName: string
   customerLocalId: string
   buyerToken: string
-  encodedState: string
+  handle: string
 }): string {
   const service = escapeHtml(input.serviceName)
   const customerLocalId = escapeHtml(input.customerLocalId)
   const buyerToken = escapeHtml(input.buyerToken)
-  const state = escapeHtml(input.encodedState)
+  const handle = escapeHtml(input.handle)
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -94,11 +105,12 @@ export function renderProvisionedPage(input: {
 <p>Buyer token</p>
 <code>${buyerToken}</code>
 <form method="post" action="/authorize">
-  <input type="hidden" name="state" value="${state}">
-  <input type="hidden" name="mode" value="confirm">
+  <input type="hidden" name="handle" value="${handle}">
+  <input type="hidden" name="mode" value="existing">
   <input type="hidden" name="customerLocalId" value="${customerLocalId}">
-  <input type="hidden" name="buyerToken" value="${buyerToken}">
-  <button type="submit">I saved them — complete connection</button>
+  <label>Enter the buyer token to complete the connection <input type="password" name="buyerToken" autocomplete="off"></label>
+  <button type="submit" name="decision" value="approve">Complete connection</button>
+  <button type="submit" name="decision" value="deny">Deny</button>
 </form>
 </body>
 </html>`

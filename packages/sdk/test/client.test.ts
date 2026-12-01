@@ -17,7 +17,7 @@ test("meterToolCall uses one generated request ID for authorize and commit", asy
     fetchImpl: async (input, init) => {
       const url = new URL(String(input));
       calls.push({ path: url.pathname, body: JSON.parse(String(init?.body)) });
-      return Response.json({});
+      return Response.json({ authorized: true });
     },
   });
 
@@ -64,6 +64,38 @@ test("meterToolCall attaches AI usage resolved from the protected result only to
   });
 });
 
+test("meterToolCall requires a positive authorization decision before running work", async () => {
+  const client = new MeterPublicApiClient({
+    baseUrl: "https://meter.example",
+    serviceId: "service_1",
+    fetchImpl: async (url) => {
+      assert.match(String(url), /\/authorize$/);
+      return Response.json({ authorized: false });
+    },
+  });
+  await assert.rejects(
+    client.withUsage({ customerLocalId: "buyer", tool: "answer" }, () => assert.fail("unexpected protected work")),
+    /did not authorize/
+  );
+});
+
+test("meterToolCall preserves the result and request ID when usage extraction fails", async () => {
+  const client = new MeterPublicApiClient({
+    baseUrl: "https://meter.example",
+    serviceId: "service_1",
+    fetchImpl: async (url) => {
+      assert.match(String(url), /\/authorize$/);
+      return Response.json({ authorized: true });
+    },
+  });
+  await assert.rejects(client.withUsage(
+    { customerLocalId: "buyer", tool: "answer", requestId: "usage_1" },
+    () => "completed result",
+    { aiUsage: () => { throw new Error("usage is unavailable"); } }
+  ), (error) => error instanceof MeterCommitFailedError &&
+    error.requestId === "usage_1" && error.result === "completed result");
+});
+
 test("meterToolCall releases the generated reservation when protected work fails", async () => {
   const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
   const client = new MeterPublicApiClient({
@@ -73,7 +105,7 @@ test("meterToolCall releases the generated reservation when protected work fails
     fetchImpl: async (input, init) => {
       const url = new URL(String(input));
       calls.push({ path: url.pathname, body: JSON.parse(String(init?.body)) });
-      return Response.json({});
+      return Response.json({ authorized: true });
     },
   });
 
@@ -91,7 +123,7 @@ test("meterToolCall releases the generated reservation when protected work fails
     "/api/v1/meter/release",
   ]);
   assert.equal(calls[0]?.body.requestId, calls[1]?.body.requestId);
-  assert.equal(calls[1]?.body.reason, "upstream failed");
+  assert.equal(calls[1]?.body.reason, "protected work failed");
 });
 
 test("meterToolCall retries a transient commit failure and returns the result", async () => {
@@ -106,7 +138,7 @@ test("meterToolCall retries a transient commit failure and returns the result", 
       if (path === "/api/v1/meter/commit" && calls.filter((p) => p === path).length === 1) {
         return Response.json({ error: "internal" }, { status: 503 });
       }
-      return Response.json({});
+      return Response.json({ authorized: true });
     },
   });
 
@@ -134,7 +166,7 @@ test("meterToolCall throws MeterCommitFailedError carrying result and requestId 
       if (path === "/api/v1/meter/commit") {
         return Response.json({ error: "internal" }, { status: 500 });
       }
-      return Response.json({});
+      return Response.json({ authorized: true });
     },
   });
 
@@ -173,7 +205,7 @@ test("meterToolCall does not retry commit on a 4xx response", async () => {
       if (path === "/api/v1/meter/commit") {
         return Response.json({ error: "bad_request" }, { status: 400 });
       }
-      return Response.json({});
+      return Response.json({ authorized: true });
     },
   });
 
