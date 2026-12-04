@@ -62,11 +62,21 @@ Subsequent releases use GitHub OIDC and do not use a long-lived npm token.
 ## Prepare a release
 
 1. Add a changeset with `npm run changeset` for every user-visible SDK change.
-2. Merge the generated version changes from `npm run version:packages`.
+2. Merge the generated version changes from `npm run version:packages`, or run
+   the `SDK version PR` workflow. That workflow pushes `changeset-release/main`
+   but cannot open the pull request, because the repository does not allow
+   GitHub Actions to create pull requests; open it by hand with
+   `gh pr create --base main --head changeset-release/main`.
 3. Run `npm run verify` from a clean checkout.
 4. Create and push the matching protected tag, for example `sdk-v0.2.0`, on the
    verified commit on `main`.
 5. Review the verified commit and approve the `npm` environment deployment.
+   The approver must not be the account that pushed the tag: the environment
+   prevents self-review, and the verification job refuses to run without that
+   setting. With masterleopold as the only reviewer and also the only account
+   allowed to create release tags, nobody can approve; 0.4.2 (2026-12-05) went
+   out through an administrator bypass on the run, recorded in its comment.
+   Add a second reviewer before the next release.
 6. Confirm all four packages have the expected version, provenance, README, license, and repository link on npm.
 
 The verification job checks that the tagged commit is reachable from `main`
