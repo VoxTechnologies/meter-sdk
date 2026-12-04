@@ -88,6 +88,15 @@ checks the tarball digest recorded by the verification job. It publishes the
 four archives with lifecycle scripts disabled, in dependency order: SDK, MCP,
 adapters, CLI.
 
+The publish job must stay on `ubuntu-latest`. npm provenance only accepts an
+OIDC token from a cloud-hosted runner, so the Blacksmith move every other job
+in this organization has taken is not available here, and this is the only job
+in the organization that spends GitHub Actions minutes. It carries
+`timeout-minutes: 15` (measured: 30 seconds to 1m22s over seven runs) because
+the 360-minute default would put 18% of the monthly allowance behind one hung
+`npm publish`, and `concurrency` sets `cancel-in-progress: false` so a later
+tag will not stop it. A $0 Actions budget would block releases outright.
+
 ## Recovery
 
 Never overwrite a published version. Fix the issue, add a changeset, and
