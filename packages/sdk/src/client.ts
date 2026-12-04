@@ -333,7 +333,26 @@ export type MeterPaymentRequiredPayload = {
   customerId: string;
   requiredCredits: number;
   balanceCredits: number;
-  topUpUrl: string;
+  /** Present only when the server has a signed top-up link for this buyer. */
+  topUpUrl?: string;
+};
+
+/**
+ * Returned with HTTP 402 by a post-paid service when the buyer's unbilled usage
+ * would pass its credit limit. It clears when the outstanding invoice is paid,
+ * not by topping up, so it carries no `topUpUrl`.
+ */
+export type MeterCreditLimitExceededPayload = {
+  error: "credit_limit_exceeded";
+  message: string;
+  serviceId: string;
+  serviceName: string;
+  creditName: string;
+  customerId: string;
+  requiredCredits: number;
+  /** Credits already used and not yet invoiced. */
+  exposureCredits: number;
+  limitCredits: number;
 };
 
 export type MeterAccountSuspendedPayload = {
@@ -351,7 +370,19 @@ export function isMeterPaymentRequiredPayload(
     body &&
       typeof body === "object" &&
       (body as { error?: unknown }).error === "payment_required" &&
-      typeof (body as { topUpUrl?: unknown }).topUpUrl === "string"
+      typeof (body as { message?: unknown }).message === "string" &&
+      ["undefined", "string"].includes(typeof (body as { topUpUrl?: unknown }).topUpUrl)
+  );
+}
+
+export function isMeterCreditLimitExceededPayload(
+  body: unknown
+): body is MeterCreditLimitExceededPayload {
+  return Boolean(
+    body &&
+      typeof body === "object" &&
+      (body as { error?: unknown }).error === "credit_limit_exceeded" &&
+      typeof (body as { message?: unknown }).message === "string"
   );
 }
 

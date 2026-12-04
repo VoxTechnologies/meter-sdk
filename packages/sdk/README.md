@@ -79,6 +79,7 @@ these prices and applies the latest effective version only to unpriced usage.
 
 ```ts
 import {
+  isMeterCreditLimitExceededPayload,
   isMeterPaymentRequiredPayload,
   MeterPublicApiError,
   MeterTimeoutError,
@@ -93,7 +94,13 @@ try {
   });
 } catch (error) {
   if (error instanceof MeterPublicApiError && isMeterPaymentRequiredPayload(error.body)) {
-    return Response.redirect(error.body.topUpUrl, 303);
+    // Prepaid services include a signed top-up link; without one, show the message.
+    if (error.body.topUpUrl) return Response.redirect(error.body.topUpUrl, 303);
+    return new Response(error.body.message, { status: 402 });
+  }
+  if (error instanceof MeterPublicApiError && isMeterCreditLimitExceededPayload(error.body)) {
+    // Post-paid services: the limit clears when the buyer's invoice is paid.
+    return new Response(error.body.message, { status: 402 });
   }
   if (error instanceof MeterTimeoutError) {
     // The request outcome is unknown. Retry with the same request ID.
