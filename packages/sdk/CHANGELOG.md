@@ -1,5 +1,24 @@
 # @meter-mcp/sdk
 
+## 0.4.2
+
+### Patch Changes
+
+- ac9629d: Handle the post-paid credit limit. A 402 with `error: "credit_limit_exceeded"`
+  is now recognized by `isMeterCreditLimitExceededPayload`, and
+  `meterErrorToMcpResult` returns it as an MCP error result instead of rethrowing.
+  `topUpUrl` on `payment_required` is optional, matching the server, and the MCP
+  message no longer ends in `undefined` when it is absent. The bundled OpenAPI
+  contract is updated to 1.10.0.
+- a36637e: Bind development MCP credentials and CLI profile keys to the intended buyer and
+  service. Issue OAuth grants using browser-bound consent with S256 PKCE, verify
+  upstream token lifetimes, and reject credential-bearing redirects. Acknowledge
+  forwarded webhook deliveries after delivery and support resuming a poll endpoint.
+  
+  Require HTTPS for non-loopback API connections and an explicit authorization
+  decision before executing metered work. Preserve the result and request ID when
+  usage extraction fails, and prevent caching of adapter session responses.
+
 ## 0.4.1
 
 ## 0.4.0
