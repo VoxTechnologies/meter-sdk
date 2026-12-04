@@ -55,6 +55,42 @@ test("payment errors become MCP-compatible error results", () => {
   assert.equal(result?._meta.meter.requiredCredits, 3);
 });
 
+test("payment_required without a top-up link keeps the message clean", () => {
+  const result = meterErrorToMcpResult(
+    new MeterPublicApiError(402, "/authorize", {
+      error: "payment_required",
+      message: "Insufficient credits.",
+      balanceCredits: 1,
+      requiredCredits: 3,
+    })
+  );
+  assert.equal(result?._meta.meter.error, "payment_required");
+  assert.equal(result?.content[0]?.text, "Insufficient credits.");
+  assert.equal(result?._meta.meter.topUpUrl, undefined);
+});
+
+test("a post-paid credit limit becomes an MCP error result, not a thrown error", () => {
+  const result = meterErrorToMcpResult(
+    new MeterPublicApiError(402, "/authorize", {
+      error: "credit_limit_exceeded",
+      message: "Spending limit reached. It frees up when the outstanding invoice is paid.",
+      serviceId: "svc_1",
+      serviceName: "Search",
+      creditName: "credits",
+      customerId: "buyer_1",
+      requiredCredits: 5,
+      exposureCredits: 498,
+      limitCredits: 500,
+    })
+  );
+  assert.equal(result?.isError, true);
+  assert.equal(result?._meta.meter.error, "credit_limit_exceeded");
+  assert.equal(result?._meta.meter.limitCredits, 500);
+  assert.equal(result?._meta.meter.exposureCredits, 498);
+  assert.equal(result?._meta.meter.topUpUrl, undefined);
+  assert.match(result?.content[0]?.text ?? "", /invoice is paid/);
+});
+
 test("registerPaidTool registers and translates only Meter billing errors", async () => {
   let registered: ((input: unknown, extra: unknown) => Promise<unknown>) | undefined;
   const server = {

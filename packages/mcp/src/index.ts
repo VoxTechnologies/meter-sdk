@@ -1,5 +1,6 @@
 import {
   isMeterAccountSuspendedPayload,
+  isMeterCreditLimitExceededPayload,
   isMeterPaymentRequiredPayload,
   MeterPublicApiClient,
   MeterPublicApiError,
@@ -30,10 +31,12 @@ export type McpPaymentRequiredResult = {
   isError: true;
   _meta: {
     meter: {
-      error: "payment_required" | "account_suspended";
+      error: "payment_required" | "credit_limit_exceeded" | "account_suspended";
       topUpUrl?: string;
       balanceCredits?: number;
       requiredCredits?: number;
+      exposureCredits?: number;
+      limitCredits?: number;
     };
   };
 };
@@ -99,7 +102,10 @@ export function meterErrorToMcpResult(error: unknown): McpPaymentRequiredResult 
   if (!(error instanceof MeterPublicApiError)) return null;
   if (isMeterPaymentRequiredPayload(error.body)) {
     return {
-      content: [{ type: "text", text: `${error.body.message} ${error.body.topUpUrl}` }],
+      content: [{
+        type: "text",
+        text: error.body.topUpUrl ? `${error.body.message} ${error.body.topUpUrl}` : error.body.message,
+      }],
       isError: true,
       _meta: {
         meter: {
@@ -107,6 +113,20 @@ export function meterErrorToMcpResult(error: unknown): McpPaymentRequiredResult 
           topUpUrl: error.body.topUpUrl,
           balanceCredits: error.body.balanceCredits,
           requiredCredits: error.body.requiredCredits,
+        },
+      },
+    };
+  }
+  if (isMeterCreditLimitExceededPayload(error.body)) {
+    return {
+      content: [{ type: "text", text: error.body.message }],
+      isError: true,
+      _meta: {
+        meter: {
+          error: "credit_limit_exceeded",
+          requiredCredits: error.body.requiredCredits,
+          exposureCredits: error.body.exposureCredits,
+          limitCredits: error.body.limitCredits,
         },
       },
     };

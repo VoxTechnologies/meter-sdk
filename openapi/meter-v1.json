@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Meter Public API",
-    "version": "1.3.0",
-    "description": "Service-scoped prepaid credits, buyer accounts, usage reservations, and metered MCP usage for Meter integrations."
+    "version": "1.10.0",
+    "description": "Service-scoped usage authorization, post-paid metering, bounded product execution, and buyer accounts for Meter integrations."
   },
   "servers": [
     {
@@ -72,6 +72,7 @@
           "Health"
         ],
         "summary": "Read process, ledger, production readiness, reservation, and Stripe webhook health",
+        "description": "Readiness is scoped to the authenticated service. Stripe webhook freshness is included only after processing verifies the event's service.",
         "parameters": [
           {
             "name": "serviceId",
@@ -244,6 +245,7 @@
           "Integrations"
         ],
         "summary": "Create or update an MCP gateway integration",
+        "description": "A service ID supplied in the request body must match the service ID in the path.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ServiceId"
@@ -297,6 +299,7 @@
           "Metering"
         ],
         "summary": "Create or update a versioned fallback AI model price",
+        "description": "A service ID supplied in the request body must match the service ID in the path.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ServiceId"
@@ -425,6 +428,16 @@
           },
           "401": {
             "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "description": "The service webhook delivery queue has insufficient space for this test event",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       }
@@ -445,21 +458,25 @@
           {
             "name": "wait",
             "in": "query",
-            "required": false,
             "schema": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 30000
-            },
-            "description": "Milliseconds to long-poll for at least one delivery before returning"
+              "maximum": 25
+            }
           },
           {
-            "$ref": "#/components/parameters/Limit"
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Pending deliveries with their event payload"
+            "description": "Pending deliveries with raw payloads"
           },
           "401": {
             "$ref": "#/components/responses/Error"
@@ -475,7 +492,7 @@
         "tags": [
           "Provider Webhooks"
         ],
-        "summary": "Acknowledge polled webhook deliveries so they are not redelivered",
+        "summary": "Acknowledge polled webhook deliveries",
         "parameters": [
           {
             "$ref": "#/components/parameters/ServiceId"
@@ -496,15 +513,12 @@
         },
         "responses": {
           "200": {
-            "description": "Number of deliveries acknowledged"
+            "description": "Acknowledged delivery count"
           },
           "400": {
             "$ref": "#/components/responses/Error"
           },
           "401": {
-            "$ref": "#/components/responses/Error"
-          },
-          "404": {
             "$ref": "#/components/responses/Error"
           }
         }
@@ -670,6 +684,25 @@
             "$ref": "#/components/parameters/Limit"
           },
           {
+            "name": "pendingGateway",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "List held gateway reservations with a recorded execution start, oldest first. This view ignores status and does not release expired reservations."
+          },
+          {
+            "name": "afterExecutionId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Pass nextAfterExecutionId from the previous pendingGateway page with the same service and customer filter."
+          },
+          {
             "name": "status",
             "in": "query",
             "required": false,
@@ -713,6 +746,10 @@
                         "$ref": "#/components/schemas/CreditReservation"
                       }
                     },
+                    "nextAfterExecutionId": {
+                      "type": "string",
+                      "description": "Present when another page of pending gateway reservations is available."
+                    },
                     "expiredReservationsReleased": {
                       "type": "integer"
                     }
@@ -720,6 +757,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
           },
           "401": {
             "$ref": "#/components/responses/Error"
@@ -789,7 +829,7 @@
         "tags": [
           "Customers"
         ],
-        "summary": "List service-scoped buyer customers and credit balances",
+        "summary": "List customer credit accounts",
         "parameters": [
           {
             "$ref": "#/components/parameters/ServiceId"
@@ -800,7 +840,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Service and buyer credit accounts"
+            "description": "Customer credit accounts"
           },
           "401": {
             "$ref": "#/components/responses/Error"
@@ -1002,12 +1042,54 @@
         }
       }
     },
+    "/api/v1/services/{serviceId}/customers/{customerLocalId}/credit-limit": {
+      "patch": {
+        "tags": [
+          "Credits"
+        ],
+        "summary": "Set the post-paid spending limit for a buyer",
+        "description": "Post-paid accounts authorize against this ceiling instead of a balance. Send null to fall back to the service or platform default. Has no effect on prepaid accounts, which authorize against their balance.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ServiceId"
+          },
+          {
+            "$ref": "#/components/parameters/CustomerLocalId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreditLimitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CustomerAccountResponse"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/services/{serviceId}/customers/{customerLocalId}/credit-adjustments": {
       "post": {
         "tags": [
           "Credits"
         ],
         "summary": "Apply an idempotent manual credit grant or refund",
+        "description": "The key is scoped to the service, customer, and this API. Retrying the same type and amount returns the current account without applying the adjustment again.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ServiceId"
@@ -1060,6 +1142,16 @@
           },
           "404": {
             "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "description": "Credit adjustment key conflicts with a recorded adjustment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1153,6 +1245,7 @@
           "Metering"
         ],
         "summary": "Quote and authorize a billable MCP operation, optionally holding credits by requestId",
+        "description": "A matching held request reuses its stored quote and expiry. Changed buyer, tool, product, or explicit authorization terms return 409.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1191,6 +1284,7 @@
           "Metering"
         ],
         "summary": "Commit a previously authorized operation and debit credits",
+        "description": "Omitted pricing fields inherit the held terms. A reserved operation accepts explicit final credits up to the authorized amount. A matching commit replay returns the stored event.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1256,6 +1350,204 @@
             "$ref": "#/components/responses/Error"
           },
           "409": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/meter/authorize-bounded": {
+      "post": {
+        "tags": [
+          "Metering"
+        ],
+        "summary": "Authorize an exact, expiring post-paid product operation without auto-recharge",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BoundedUsageTerms"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/MeterBoundedAuthorizeResponse"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "402": {
+            "$ref": "#/components/responses/CreditLimitExceeded"
+          },
+          "403": {
+            "$ref": "#/components/responses/AccountSuspended"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/meter/start-bounded": {
+      "post": {
+        "tags": [
+          "Metering"
+        ],
+        "summary": "Persist the start of protected work so an expired hold cannot be released",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BoundedUsageTerms"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/MeterBoundedStartResponse"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/AccountSuspended"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/meter/commit-bounded": {
+      "post": {
+        "tags": [
+          "Metering"
+        ],
+        "summary": "Commit a started bounded operation and report it for post-paid invoicing",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BoundedUsageTerms"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/MeterBoundedCommitResponse"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "402": {
+            "$ref": "#/components/responses/CreditLimitExceeded"
+          },
+          "403": {
+            "$ref": "#/components/responses/AccountSuspended"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/meter/release-bounded-zero-cost": {
+      "post": {
+        "tags": [
+          "Metering"
+        ],
+        "summary": "Release a bounded hold only with evidence matching its pre-start or zero-cost terminal state",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BoundedUsageZeroCostRelease"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/MeterBoundedReleaseResponse"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/services/{serviceId}/usage/operations/{requestId}": {
+      "get": {
+        "tags": [
+          "Metering"
+        ],
+        "summary": "Read one saved bounded operation without changing its state",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ServiceId"
+          },
+          {
+            "name": "requestId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "customerLocalId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/MeterBoundedOperationResponse"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
             "$ref": "#/components/responses/Error"
           }
         }
@@ -1361,7 +1653,7 @@
               ],
               "properties": {
                 "service": {
-                  "$ref": "#/components/schemas/Service"
+                  "$ref": "#/components/schemas/ServiceWithLimits"
                 }
               }
             }
@@ -1572,6 +1864,107 @@
             }
           }
         }
+      },
+      "MeterBoundedAuthorizeResponse": {
+        "description": "Exact post-paid authorization receipt with no prepaid recharge path",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/MeterBoundedAuthorizeResponse"
+            }
+          }
+        }
+      },
+      "MeterBoundedStartResponse": {
+        "description": "Durable execution-start claim for a bounded reservation",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/MeterBoundedStartResponse"
+            }
+          }
+        }
+      },
+      "MeterBoundedCommitResponse": {
+        "description": "Committed bounded usage receipt for post-paid settlement",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/MeterBoundedCommitResponse"
+            }
+          }
+        }
+      },
+      "MeterBoundedReleaseResponse": {
+        "description": "Persisted zero-cost terminal outcome and released reservation",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/MeterBoundedReleaseResponse"
+            }
+          }
+        }
+      },
+      "MeterBoundedOperationResponse": {
+        "description": "Read-only operation recovery receipt",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/BoundedUsageOperation"
+            }
+          }
+        }
+      },
+      "CreditLimitExceeded": {
+        "description": "Post-paid spending limit reached; no top-up URL is offered",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "error",
+                "message",
+                "serviceId",
+                "serviceName",
+                "creditName",
+                "customerId",
+                "requiredCredits",
+                "exposureCredits",
+                "limitCredits"
+              ],
+              "properties": {
+                "error": {
+                  "type": "string",
+                  "const": "credit_limit_exceeded"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "serviceId": {
+                  "type": "string"
+                },
+                "serviceName": {
+                  "type": "string"
+                },
+                "creditName": {
+                  "type": "string"
+                },
+                "customerId": {
+                  "type": "string"
+                },
+                "requiredCredits": {
+                  "type": "integer"
+                },
+                "exposureCredits": {
+                  "type": "integer"
+                },
+                "limitCredits": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "schemas": {
@@ -1582,6 +1975,7 @@
           "schemaVersion",
           "billingMode",
           "stripeMode",
+          "stripeLivemode",
           "timestamp"
         ],
         "properties": {
@@ -1600,6 +1994,10 @@
           },
           "stripeMode": {
             "type": "string"
+          },
+          "stripeLivemode": {
+            "type": "boolean",
+            "nullable": true
           },
           "service": {
             "$ref": "#/components/schemas/Service"
@@ -1708,6 +2106,23 @@
           }
         }
       },
+      "ServiceWithLimits": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Service"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "defaultCreditLimitCredits": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Post-paid credit limit for a customer of this service with no per-customer override. Also the floor PUT /integration enforces against outcomeConfig.outcomeCredits when enabling outcome mode."
+              }
+            }
+          }
+        ]
+      },
       "ServiceUpdateRequest": {
         "type": "object",
         "properties": {
@@ -1733,6 +2148,12 @@
           "privacyUrl": {
             "type": "string",
             "format": "uri"
+          },
+          "defaultCreditLimitCredits": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true,
+            "description": "Non-negative integer to set, or null to clear back to unconfigured."
           }
         }
       },
@@ -1913,6 +2334,22 @@
               "recharge_required"
             ]
           },
+          "postpaid": {
+            "type": "boolean",
+            "description": "Whether this account authorizes against a credit limit and is invoiced in arrears, rather than spending a prepaid balance."
+          },
+          "creditLimitCredits": {
+            "type": "integer",
+            "description": "Post-paid only. How far below zero balanceCredits may go before spending is refused."
+          },
+          "limitReason": {
+            "type": "string",
+            "description": "Which level set creditLimitCredits: the customer, their service's default, or the platform default."
+          },
+          "graceUntil": {
+            "type": "integer",
+            "description": "Post-paid dunning. Spending continues until this moment after an invoice fails; only a paid invoice returns the account to active."
+          },
           "createdAt": {
             "type": "integer"
           },
@@ -1976,6 +2413,22 @@
           }
         }
       },
+      "CreditLimitRequest": {
+        "type": "object",
+        "required": [
+          "creditLimitCredits"
+        ],
+        "properties": {
+          "creditLimitCredits": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "CreditAdjustmentRequest": {
         "type": "object",
         "required": [
@@ -1994,7 +2447,8 @@
             ]
           },
           "idempotencyKey": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "note": {
             "type": "string"
@@ -2143,7 +2597,8 @@
         ],
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "description": "Opaque reservation ID. When gatewayExecutionRevision is recorded, this is the value assigned to the upstream X-Meter-Execution-Id header."
           },
           "ts": {
             "type": "integer"
@@ -2188,6 +2643,43 @@
           },
           "updatedAt": {
             "type": "integer"
+          },
+          "billingPolicy": {
+            "type": "string",
+            "const": "bounded-no-recharge"
+          },
+          "executionStartedAt": {
+            "type": "integer"
+          },
+          "zeroCostOutcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoundedUsageZeroCostOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sessionId": {
+            "type": "string",
+            "description": "The mcp-session-id of the outcome-mode session this reservation belongs to, when it is one."
+          },
+          "gatewayExecutionRevision": {
+            "type": "integer",
+            "description": "Integration revision recorded when the gateway started the attempt. Its presence does not confirm upstream receipt."
+          },
+          "gatewayOutcomeConfigVersion": {
+            "type": "integer",
+            "description": "Version of the outcome pricing and tool roles when the call creates an outcome attempt."
+          },
+          "gatewayVerifiedResult": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "failed"
+            ],
+            "description": "Verified upstream result, when recorded, in the pendingGateway view."
           }
         }
       },
@@ -2205,6 +2697,10 @@
           },
           "expiredHeld": {
             "type": "integer"
+          },
+          "startedGatewayHolds": {
+            "type": "integer",
+            "description": "Gateway calls with a recorded execution start whose credit reservations are still held."
           }
         }
       },
@@ -2486,7 +2982,8 @@
           "customerName",
           "tool",
           "credits",
-          "provider"
+          "provider",
+          "eventRole"
         ],
         "properties": {
           "id": {
@@ -2524,6 +3021,92 @@
           },
           "aiUsage": {
             "$ref": "#/components/schemas/AiUsage"
+          },
+          "eventRole": {
+            "type": "string",
+            "enum": [
+              "charge",
+              "attempt",
+              "outcome"
+            ]
+          },
+          "evidenceTier": {
+            "type": "string",
+            "enum": [
+              "a"
+            ]
+          },
+          "outcomeConfigVersion": {
+            "type": "integer"
+          },
+          "sessionId": {
+            "type": "string",
+            "description": "Outcome mode only. The gateway's own mcp-session-id, never a client-supplied idempotency key: it is the grouping key settlement consumes rows by."
+          },
+          "settledAt": {
+            "type": "integer",
+            "description": "When settlement consumed this row. Absent means unsettled — including rows a settlement run judged and could not finish."
+          },
+          "settledVerdict": {
+            "type": "string",
+            "enum": [
+              "resolved",
+              "escalated",
+              "abandoned"
+            ],
+            "description": "The verdict settlement reached. Internal block markers are never surfaced here."
+          }
+        }
+      },
+      "OutcomeSessionSplit": {
+        "type": "object",
+        "description": "One outcome-mode session as the buyer sees it: how many attempts it took and what it cost. Served by the buyer portal (GET /api/portal/outcome-usage and .csv), which is a separate surface from this v1 service API — no /api/portal path is listed in this contract. The schema is published here because it is a response shape consumers depend on, and because the contract verifier checks it against the type the server actually serialises.",
+        "required": [
+          "sessionId",
+          "firstAttemptAt",
+          "lastAttemptAt",
+          "attempts",
+          "chargedCredits"
+        ],
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "firstAttemptAt": {
+            "type": "integer"
+          },
+          "lastAttemptAt": {
+            "type": "integer"
+          },
+          "attempts": {
+            "type": "integer",
+            "description": "Tool calls in this session. Free to the buyer."
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "resolved",
+              "escalated",
+              "abandoned"
+            ],
+            "description": "Absent until the session settles."
+          },
+          "settledAt": {
+            "type": "integer"
+          },
+          "chargedCredits": {
+            "type": "integer",
+            "description": "What the buyer was charged. Zero for every verdict except resolved. Deliberately not summed with attempts, which would report free attempts as revenue."
+          },
+          "evidenceTier": {
+            "type": "string",
+            "enum": [
+              "a"
+            ],
+            "description": "Tier A means Meter observed the outcome itself from gateway traffic. A Tier B declaration must never be presented as Tier A."
+          },
+          "outcomeConfigVersion": {
+            "type": "integer"
           }
         }
       },
@@ -2707,7 +3290,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "For JWT mode, use the canonical service MCP URL derived from METER_PUBLIC_URL"
           },
           "jwksUrl": {
             "type": [
@@ -2744,7 +3328,7 @@
           "url": {
             "type": "string",
             "format": "uri",
-            "description": "Required when mode is push (default); omitted for poll-mode endpoints"
+            "description": "Required for push endpoints; forbidden for poll endpoints"
           },
           "events": {
             "type": "array",
@@ -2772,7 +3356,8 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "minItems": 1
           }
         }
       },
@@ -2848,6 +3433,444 @@
           },
           "reason": {
             "type": "string"
+          }
+        }
+      },
+      "BoundedUsageTerms": {
+        "type": "object",
+        "required": [
+          "serviceId",
+          "customerLocalId",
+          "tool",
+          "credits",
+          "providerId",
+          "productId",
+          "requestId",
+          "expiresAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "serviceId": {
+            "type": "string"
+          },
+          "customerLocalId": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "credits": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "productId": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8640000000000000
+          }
+        }
+      },
+      "BoundedUsageZeroCostOutcome": {
+        "type": "object",
+        "required": [
+          "kind",
+          "evidenceId",
+          "evidenceHash"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "cancelled_before_start",
+              "failed_after_start",
+              "cancelled_after_start"
+            ]
+          },
+          "evidenceId": {
+            "type": "string"
+          },
+          "evidenceHash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      },
+      "BoundedUsageZeroCostRelease": {
+        "type": "object",
+        "required": [
+          "terms",
+          "outcome"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "terms": {
+            "$ref": "#/components/schemas/BoundedUsageTerms"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/BoundedUsageZeroCostOutcome"
+          }
+        }
+      },
+      "BoundedUsageReservation": {
+        "type": "object",
+        "required": [
+          "id",
+          "serviceId",
+          "customerLocalId",
+          "requestId",
+          "tool",
+          "credits",
+          "provider",
+          "productId",
+          "status",
+          "expiresAt",
+          "billingPolicy"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "serviceId": {
+            "type": "string"
+          },
+          "customerLocalId": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "credits": {
+            "type": "integer"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "productId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "held",
+              "committed",
+              "released"
+            ]
+          },
+          "expiresAt": {
+            "type": "integer"
+          },
+          "billingPolicy": {
+            "type": "string",
+            "const": "bounded-no-recharge"
+          },
+          "usageEventId": {
+            "type": "string"
+          },
+          "executionStartedAt": {
+            "type": "integer"
+          }
+        }
+      },
+      "BoundedUsageOperation": {
+        "type": "object",
+        "required": [
+          "serviceId",
+          "customerLocalId",
+          "requestId",
+          "state",
+          "tool",
+          "credits",
+          "provider",
+          "productId",
+          "expiresAt",
+          "usageEventId",
+          "executionStartedAt",
+          "zeroCostOutcome"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "serviceId": {
+            "type": "string"
+          },
+          "customerLocalId": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "held",
+              "committed",
+              "released"
+            ]
+          },
+          "tool": {
+            "type": "string"
+          },
+          "credits": {
+            "type": "integer"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "productId": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "integer"
+          },
+          "usageEventId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "executionStartedAt": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "zeroCostOutcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BoundedUsageZeroCostOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "MeterBoundedAuthorizeResponse": {
+        "type": "object",
+        "required": [
+          "authorized",
+          "billingPolicy",
+          "service",
+          "customer",
+          "quote",
+          "balanceCredits",
+          "reservation"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "authorized": {
+            "type": "boolean",
+            "const": true
+          },
+          "billingPolicy": {
+            "type": "string",
+            "const": "bounded-no-recharge"
+          },
+          "service": {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            }
+          },
+          "customer": {
+            "type": "object",
+            "required": [
+              "serviceId",
+              "localId"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "serviceId": {
+                "type": "string"
+              },
+              "localId": {
+                "type": "string"
+              }
+            }
+          },
+          "quote": {
+            "type": "object",
+            "required": [
+              "tool",
+              "credits",
+              "provider",
+              "productId",
+              "requestId"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "tool": {
+                "type": "string"
+              },
+              "credits": {
+                "type": "integer"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "productId": {
+                "type": "string"
+              },
+              "requestId": {
+                "type": "string"
+              }
+            }
+          },
+          "balanceCredits": {
+            "type": "integer"
+          },
+          "reservation": {
+            "$ref": "#/components/schemas/BoundedUsageReservation"
+          }
+        }
+      },
+      "MeterBoundedStartResponse": {
+        "type": "object",
+        "required": [
+          "billingPolicy",
+          "fresh",
+          "executionStartedAt",
+          "terms"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "billingPolicy": {
+            "type": "string",
+            "const": "bounded-no-recharge"
+          },
+          "fresh": {
+            "type": "boolean"
+          },
+          "executionStartedAt": {
+            "type": "integer"
+          },
+          "terms": {
+            "$ref": "#/components/schemas/BoundedUsageTerms"
+          }
+        }
+      },
+      "MeterBoundedCommitResponse": {
+        "type": "object",
+        "required": [
+          "committed",
+          "duplicate",
+          "billingPolicy",
+          "service",
+          "event",
+          "balanceCredits",
+          "reservation"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "committed": {
+            "type": "boolean",
+            "const": true
+          },
+          "duplicate": {
+            "type": "boolean"
+          },
+          "billingPolicy": {
+            "type": "string",
+            "const": "bounded-no-recharge"
+          },
+          "service": {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            }
+          },
+          "event": {
+            "type": "object",
+            "required": [
+              "id",
+              "serviceId",
+              "customerLocalId",
+              "requestId",
+              "tool",
+              "credits",
+              "provider",
+              "productId",
+              "eventRole"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "serviceId": {
+                "type": "string"
+              },
+              "customerLocalId": {
+                "type": "string"
+              },
+              "requestId": {
+                "type": "string"
+              },
+              "tool": {
+                "type": "string"
+              },
+              "credits": {
+                "type": "integer"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "productId": {
+                "type": "string"
+              },
+              "eventRole": {
+                "type": "string",
+                "const": "charge"
+              }
+            }
+          },
+          "balanceCredits": {
+            "type": "integer"
+          },
+          "reservation": {
+            "$ref": "#/components/schemas/BoundedUsageReservation"
+          }
+        }
+      },
+      "MeterBoundedReleaseResponse": {
+        "type": "object",
+        "required": [
+          "billingPolicy",
+          "operation"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "billingPolicy": {
+            "type": "string",
+            "const": "bounded-no-recharge"
+          },
+          "operation": {
+            "$ref": "#/components/schemas/BoundedUsageOperation"
           }
         }
       },
@@ -2951,8 +3974,7 @@
           "creditName",
           "customerId",
           "requiredCredits",
-          "balanceCredits",
-          "topUpUrl"
+          "balanceCredits"
         ],
         "properties": {
           "error": {
@@ -2982,7 +4004,8 @@
           },
           "topUpUrl": {
             "type": "string",
-            "format": "uri"
+            "format": "uri",
+            "description": "Signed top-up link when the server has a trusted public origin."
           }
         }
       },
