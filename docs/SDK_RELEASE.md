@@ -25,12 +25,12 @@ publishing even though CI stays green.
    `sdk-v*` to restrict creation to release maintainers and prevent updates and
    deletions. Keep creation bypasses separate from update and deletion rules.
 7. Limit the GitHub `npm` environment to `sdk-v*` tags. Configure required
-   reviewers, enable **Prevent self-review**, and disallow token-based
-   publishing on npm.
+   reviewers and disallow token-based publishing on npm. **Prevent self-review**
+   is off: the SDK has one maintainer, so the maintainer who pushes the tag
+   also approves the deployment.
 8. Keep the repository public for npm provenance. The release verification job
-   checks visibility, protection for `main` and the tag, and the `npm`
-   environment's independent review settings. Configure a reviewer other than
-   the maintainer triggering the release before pushing a release tag.
+   checks visibility, protection for `main` and the tag, and that the `npm`
+   environment requires a reviewer approval.
 
 Bootstrap commands, after creating or joining the `@meter-mcp` npm organization:
 
@@ -70,13 +70,11 @@ Subsequent releases use GitHub OIDC and do not use a long-lived npm token.
 3. Run `npm run verify` from a clean checkout.
 4. Create and push the matching protected tag, for example `sdk-v0.2.0`, on the
    verified commit on `main`.
-5. Review the verified commit and approve the `npm` environment deployment.
-   The approver must not be the account that pushed the tag: the environment
-   prevents self-review, and the verification job refuses to run without that
-   setting. With masterleopold as the only reviewer and also the only account
-   allowed to create release tags, nobody can approve; 0.4.2 (2026-12-05) went
-   out through an administrator bypass on the run, recorded in its comment.
-   Add a second reviewer before the next release.
+5. Review the verified commit and approve the `npm` environment deployment
+   with **Review deployments** on the run. The approval is the maintainer's own:
+   it is a deliberate stop between verification and publishing, not an
+   independent review. Do not use **Start all waiting jobs**, which skips every
+   environment rule rather than recording an approval.
 6. Confirm all four packages have the expected version, provenance, README, license, and repository link on npm.
 
 The verification job checks that the tagged commit is reachable from `main`
